@@ -116,10 +116,10 @@ export interface GitRemoteActionResult {
   error?: string;
 }
 
-export type UpdateStrategy = 'merge' | 'rebase' | 'ff-only';
+export type SyncStrategy = 'merge' | 'rebase' | 'ff-only';
 
-export interface UpdateProjectOptions {
-  strategy: UpdateStrategy;
+export interface SyncRepoOptions {
+  strategy: SyncStrategy;
   autoStash: boolean;
 }
 

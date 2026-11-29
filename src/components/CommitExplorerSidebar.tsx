@@ -389,7 +389,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
             title={
               baselineTimestamp === null
                 ? 'Click "Set Baseline" in top bar first'
-                : 'Commits created after Harness Baseline'
+                : 'Commits created after baseline snapshot'
             }
           >
             Since Baseline
@@ -568,7 +568,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                   <>
                     <button
                       className="mini-btn"
-                      title="Bring this file's commit version into current working tree (git checkout <sha> -- file)"
+                      title="Checkout this file's commit version into current working tree (git checkout <sha> -- file)"
                       onClick={() =>
                         void onGetFileFromRef(
                           selectedCommit.repoPath,
@@ -577,7 +577,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                         )
                       }
                     >
-                      <Download size={10} /> Get
+                      <Download size={10} /> Checkout
                     </button>
                     <button
                       className="mini-btn"

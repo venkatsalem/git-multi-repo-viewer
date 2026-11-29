@@ -17,7 +17,7 @@ import {
   RepoBatchTarget,
   RepoRefs,
   RepoSummary,
-  UpdateProjectOptions,
+  SyncRepoOptions,
   WorkspaceScanResult
 } from '../shared/types';
 
@@ -73,9 +73,9 @@ export interface GitViewerApi {
     action: 'fetch' | 'pull' | 'push'
   ) => Promise<GitRemoteActionResult>;
   fetchAllRepos: (repos: RepoBatchTarget[]) => Promise<RepoBatchResultItem[]>;
-  updateProjectRepos: (
+  syncRepositories: (
     repos: RepoBatchTarget[],
-    options: UpdateProjectOptions
+    options: SyncRepoOptions
   ) => Promise<RepoBatchResultItem[]>;
   getRepoBranches: (repoPath: string) => Promise<BranchListResult>;
   checkoutBranch: (
@@ -108,7 +108,7 @@ export interface GitViewerApi {
     ref: string,
     filePaths: string[]
   ) => Promise<void>;
-  compareBranchWithCurrent: (
+  compareBranches: (
     repo: Pick<RepoSummary, 'id' | 'name' | 'path' | 'branch'>,
     targetBranch: string,
     mode?: 'direct' | 'target-only',
@@ -162,8 +162,8 @@ const api: GitViewerApi = {
   remoteAction: (repoPath, action) =>
     ipcRenderer.invoke('git:remoteAction', repoPath, action),
   fetchAllRepos: (repos) => ipcRenderer.invoke('git:fetchAllRepos', repos),
-  updateProjectRepos: (repos, options) =>
-    ipcRenderer.invoke('git:updateProjectRepos', repos, options),
+  syncRepositories: (repos, options) =>
+    ipcRenderer.invoke('git:syncRepositories', repos, options),
   getRepoBranches: (repoPath) =>
     ipcRenderer.invoke('git:getRepoBranches', repoPath),
   checkoutBranch: (repoPath, targetBranch, options) =>
@@ -183,9 +183,9 @@ const api: GitViewerApi = {
     ipcRenderer.invoke('git:checkoutFileFromRef', repoPath, ref, filePath),
   checkoutFilesFromRef: (repoPath, ref, filePaths) =>
     ipcRenderer.invoke('git:checkoutFilesFromRef', repoPath, ref, filePaths),
-  compareBranchWithCurrent: (repo, targetBranch, mode, baseBranch) =>
+  compareBranches: (repo, targetBranch, mode, baseBranch) =>
     ipcRenderer.invoke(
-      'git:compareBranchWithCurrent',
+      'git:compareBranches',
       repo,
       targetBranch,
       mode,

@@ -8,7 +8,7 @@ const rootDir = path.resolve(__dirname, '..');
 async function main() {
   const appPaths = await packager({
     dir: rootDir,
-    name: 'Git Multi-Repo Viewer',
+    name: 'GitSangam',
     platform: 'win32',
     arch: 'x64',
     out: path.join(rootDir, 'release'),
@@ -16,11 +16,11 @@ async function main() {
     prune: false,
     icon: path.join(rootDir, 'assets', 'icon.ico'),
     win32metadata: {
-      CompanyName: 'Venkat Apps',
-      FileDescription: 'Git Multi-Repo Viewer',
-      ProductName: 'Git Multi-Repo Viewer',
-      InternalName: 'Git Multi-Repo Viewer',
-      OriginalFilename: 'Git Multi-Repo Viewer.exe'
+      CompanyName: 'GitSangam',
+      FileDescription: 'GitSangam — Cross-Repository Git Workbench',
+      ProductName: 'GitSangam',
+      InternalName: 'GitSangam',
+      OriginalFilename: 'GitSangam.exe'
     },
     ignore: [
       /^\/src($|\/)/,

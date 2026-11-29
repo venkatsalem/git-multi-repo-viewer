@@ -11,15 +11,15 @@ import {
 import {
   RepoBatchResultItem,
   RepoSummary,
-  UpdateStrategy
+  SyncStrategy
 } from '../../shared/types';
 
-interface UpdateProjectModalProps {
+interface SyncRepositoriesModalProps {
   repos: RepoSummary[];
   initialResults?: RepoBatchResultItem[] | null;
-  onRunUpdate: (
+  onRunSync: (
     repos: RepoSummary[],
-    options: { strategy: UpdateStrategy; autoStash: boolean }
+    options: { strategy: SyncStrategy; autoStash: boolean }
   ) => Promise<RepoBatchResultItem[]>;
   onClose: () => void;
 }
@@ -41,13 +41,13 @@ function loadExcludedRepoIds(): Set<string> {
   return new Set();
 }
 
-export const UpdateProjectModal: React.FC<UpdateProjectModalProps> = ({
+export const SyncRepositoriesModal: React.FC<SyncRepositoriesModalProps> = ({
   repos,
   initialResults = null,
-  onRunUpdate,
+  onRunSync,
   onClose
 }) => {
-  const [strategy, setStrategy] = useState<UpdateStrategy>('merge');
+  const [strategy, setStrategy] = useState<SyncStrategy>('merge');
   const [autoStash, setAutoStash] = useState(true);
   const [excludedRepoIds, setExcludedRepoIds] = useState<Set<string>>(() =>
     loadExcludedRepoIds()
@@ -133,7 +133,7 @@ export const UpdateProjectModal: React.FC<UpdateProjectModalProps> = ({
     if (selectedRepos.length === 0) return;
     setIsRunning(true);
     try {
-      const res = await onRunUpdate(selectedRepos, {
+      const res = await onRunSync(selectedRepos, {
         strategy,
         autoStash: strategy !== 'ff-only' ? autoStash : false
       });
@@ -166,7 +166,7 @@ export const UpdateProjectModal: React.FC<UpdateProjectModalProps> = ({
         <div className="settings-modal-header">
           <div className="modal-title">
             <Download size={17} style={{ color: 'var(--accent)' }} />
-            <span>Update Project (Fetch &amp; Pull Repositories)</span>
+            <span>Sync Repositories (Fetch &amp; Pull)</span>
           </div>
           <button
             className="icon-btn"
@@ -180,7 +180,7 @@ export const UpdateProjectModal: React.FC<UpdateProjectModalProps> = ({
 
         <div className="update-modal-body">
           <div className="settings-section">
-            <div className="settings-section-title">Update Strategy</div>
+            <div className="settings-section-title">Pull Strategy</div>
             <div className="theme-segmented">
               <button
                 type="button"
@@ -413,9 +413,9 @@ export const UpdateProjectModal: React.FC<UpdateProjectModalProps> = ({
             >
               <RefreshCw size={13} className={isRunning ? 'spin' : ''} />
               {isRunning
-                ? 'Updating...'
+                ? 'Syncing...'
                 : results
-                  ? 'Run Update Again'
+                  ? 'Sync Again'
                   : `Fetch & Pull (${selectedRepos.length})`}
             </button>
           </div>

@@ -74,7 +74,7 @@ interface ChangesSidebarProps {
   onUnstageAllRepo: (repo: RepoSummary) => Promise<void>;
   onStageManyFiles: (repo: RepoSummary, paths: string[]) => Promise<void>;
   onUnstageManyFiles: (repo: RepoSummary, paths: string[]) => Promise<void>;
-  onRevertFile: (repo: RepoSummary, file: ChangedFile) => Promise<void>;
+  onDiscardFile: (repo: RepoSummary, file: ChangedFile) => Promise<void>;
   onIgnorePattern: (
     repo: RepoSummary,
     pattern: string,
@@ -95,7 +95,7 @@ interface ChangesSidebarProps {
   ) => Promise<void>;
   onOpenBranchModal: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
-  onCopyHarnessPlan: (repoScope?: RepoSummary) => void;
+  onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
   onReorderRepo: (
     sourceRepoId: string,
@@ -141,14 +141,14 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onUnstageAllRepo,
   onStageManyFiles,
   onUnstageManyFiles,
-  onRevertFile,
+  onDiscardFile,
   onIgnorePattern,
   onSkipWorktree,
   onRestoreSkipWorktreeRepo,
   onRemoteAction,
   onOpenBranchModal,
   onOpenBranchCompare,
-  onCopyHarnessPlan,
+  onCopyCommitPlan,
   onOpenRepoInNewWindow,
   onReorderRepo,
   isCommitting,
@@ -187,11 +187,11 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
     position: 'before' | 'after';
   } | null>(null);
 
-  const [revertTarget, setRevertTarget] = useState<{
+  const [discardTarget, setDiscardTarget] = useState<{
     repo: RepoSummary;
     file: ChangedFile;
   } | null>(null);
-  const [isRevertingSingle, setIsRevertingSingle] = useState(false);
+  const [isDiscardingSingle, setIsDiscardingSingle] = useState(false);
 
   useEffect(() => {
     if (!contextMenu && !repoContextMenu) return;
@@ -211,10 +211,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   }, [contextMenu, repoContextMenu]);
 
   useEffect(() => {
-    if (!revertTarget && !confirmDiscard && !commitModalOpen) return;
+    if (!discardTarget && !confirmDiscard && !commitModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (revertTarget && !isRevertingSingle) setRevertTarget(null);
+        if (discardTarget && !isDiscardingSingle) setDiscardTarget(null);
         if (confirmDiscard && !isDiscardingChecked) setConfirmDiscard(false);
         if (commitModalOpen && !isCommitting) setCommitModalOpen(false);
       }
@@ -222,8 +222,8 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    revertTarget,
-    isRevertingSingle,
+    discardTarget,
+    isDiscardingSingle,
     confirmDiscard,
     isDiscardingChecked,
     commitModalOpen,
@@ -480,14 +480,14 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
     }
   };
 
-  const handleConfirmSingleRevert = async () => {
-    if (!revertTarget) return;
-    setIsRevertingSingle(true);
+  const handleConfirmSingleDiscard = async () => {
+    if (!discardTarget) return;
+    setIsDiscardingSingle(true);
     try {
-      await onRevertFile(revertTarget.repo, revertTarget.file);
-      setRevertTarget(null);
+      await onDiscardFile(discardTarget.repo, discardTarget.file);
+      setDiscardTarget(null);
     } finally {
-      setIsRevertingSingle(false);
+      setIsDiscardingSingle(false);
     }
   };
 
@@ -792,7 +792,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                   {baselineChanged && (
                     <span
                       className="count-pill baseline"
-                      title="HEAD moved since Harness Baseline"
+                      title="HEAD moved since baseline snapshot"
                     >
                       new commits
                     </span>
@@ -1080,8 +1080,8 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                             </button>
                             <button
                               className="mini-btn"
-                              title="Revert or delete file"
-                              onClick={() => setRevertTarget({ repo, file: c })}
+                              title="Discard local changes or delete untracked file"
+                              onClick={() => setDiscardTarget({ repo, file: c })}
                             >
                               ↺
                             </button>
@@ -1199,8 +1199,8 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                             </button>
                             <button
                               className="mini-btn"
-                              title="Revert or delete file"
-                              onClick={() => setRevertTarget({ repo, file: c })}
+                              title="Discard local changes or delete untracked file"
+                              onClick={() => setDiscardTarget({ repo, file: c })}
                             >
                               ↺
                             </button>
@@ -1255,10 +1255,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           <button
             className="btn"
             disabled={repos.length === 0}
-            onClick={() => onCopyHarnessPlan()}
-            title="Copy structured commit / ignore list for AI Harness to clipboard"
+            onClick={() => onCopyCommitPlan()}
+            title="Copy structured commit / hold prompt for an AI assistant to clipboard"
           >
-            <ClipboardList size={12} /> Plan
+            <ClipboardList size={12} /> Prompt
           </button>
         </div>
 
@@ -1488,13 +1488,13 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             onClick={() => {
               const { repo, file } = contextMenu;
               setContextMenu(null);
-              setRevertTarget({ repo, file });
+              setDiscardTarget({ repo, file });
             }}
           >
             <RotateCcw size={14} />
             {contextMenu.file.untracked
               ? 'Delete Untracked File...'
-              : 'Revert Changes...'}
+              : 'Discard Changes...'}
           </button>
 
           <div className="context-menu-divider" />
@@ -1666,10 +1666,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             onClick={() => {
               const repo = repoContextMenu.repo;
               setRepoContextMenu(null);
-              onCopyHarnessPlan(repo);
+              onCopyCommitPlan(repo);
             }}
           >
-            <ClipboardList size={14} /> Copy Harness Commit Plan
+            <ClipboardList size={14} /> Copy AI Commit Prompt
           </button>
 
           <div className="context-menu-divider" />
@@ -1721,38 +1721,38 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
         </div>
       )}
 
-      {revertTarget && (
+      {discardTarget && (
         <div
           className="modal-backdrop"
           onClick={() => {
-            if (!isRevertingSingle) setRevertTarget(null);
+            if (!isDiscardingSingle) setDiscardTarget(null);
           }}
         >
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-title">
               <AlertTriangle size={18} style={{ color: 'var(--status-d)' }} />
               <span>
-                {revertTarget.file.untracked
+                {discardTarget.file.untracked
                   ? 'Delete Untracked File?'
-                  : 'Revert File Changes?'}
+                  : 'Discard File Changes?'}
               </span>
             </div>
 
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              {revertTarget.file.untracked
+              {discardTarget.file.untracked
                 ? 'This untracked file will be permanently deleted from disk:'
                 : 'This will discard all staged and unstaged changes and restore the file to HEAD:'}
             </div>
 
             <div className="modal-path">
-              <strong>{revertTarget.repo.name}</strong> / {revertTarget.file.path}
+              <strong>{discardTarget.repo.name}</strong> / {discardTarget.file.path}
             </div>
 
             <div className="modal-actions">
               <button
                 className="btn"
-                disabled={isRevertingSingle}
-                onClick={() => setRevertTarget(null)}
+                disabled={isDiscardingSingle}
+                onClick={() => setDiscardTarget(null)}
               >
                 Cancel
               </button>
@@ -1763,14 +1763,14 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                   borderColor: 'var(--status-d)',
                   color: '#fff'
                 }}
-                disabled={isRevertingSingle}
-                onClick={() => void handleConfirmSingleRevert()}
+                disabled={isDiscardingSingle}
+                onClick={() => void handleConfirmSingleDiscard()}
               >
-                {isRevertingSingle
-                  ? 'Reverting...'
-                  : revertTarget.file.untracked
+                {isDiscardingSingle
+                  ? 'Discarding...'
+                  : discardTarget.file.untracked
                     ? 'Delete File'
-                    : 'Revert File'}
+                    : 'Discard File'}
               </button>
             </div>
           </div>

@@ -1,12 +1,12 @@
 {
-  "name": "git-multi-repo-viewer",
+  "name": "gitsangam",
   "version": "0.1.0",
   "private": true,
-  "description": "Lightweight IntelliJ-style multi-repo Git commit, file, and diff viewer built with Electron, React, and Monaco",
+  "description": "Cross-repository Git workbench for multi-repo commits, branch management, cherry-picking, and diffs built with Electron, React, and Monaco",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/venkatsalem/git-multi-repo-viewer.git"
+    "url": "https://github.com/venkatsalem/gitsangam.git"
   },
   "main": "dist-electron/electron/main.js",
   "scripts": {

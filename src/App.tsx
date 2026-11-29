@@ -33,7 +33,7 @@ import {
   IgnoreTarget,
   RepoBatchResultItem,
   RepoSummary,
-  UpdateStrategy
+  SyncStrategy
 } from '../shared/types';
 import { ChangesSidebar, makeChangeKey } from './components/ChangesSidebar';
 import { CommitExplorerSidebar } from './components/CommitExplorerSidebar';
@@ -46,7 +46,7 @@ import {
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
-import { UpdateProjectModal } from './components/UpdateProjectModal';
+import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
 import { RepoBranchModal } from './components/RepoBranchModal';
 import { BatchBranchModal } from './components/BatchBranchModal';
 import {
@@ -361,7 +361,7 @@ export const App: React.FC = () => {
       if (!clean) return;
       setRootPath(clean);
       recordRecentRoot(clean);
-      document.title = `Git Multi-Repo Viewer — ${clean}`;
+      document.title = `GitSangam — ${clean}`;
       setSelectedCommit(null);
       setSelectedCommitFile(null);
       setViewerState(null);
@@ -546,7 +546,7 @@ export const App: React.FC = () => {
     setBaselineTimestamp(Date.now());
     showToast(
       'success',
-      `Harness baseline captured across ${Object.keys(map).length} repo(s).`
+      `HEAD baseline captured across ${Object.keys(map).length} repo(s).`
     );
   };
 
@@ -745,11 +745,11 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRunUpdateProject = async (
+  const handleRunSyncRepositories = async (
     targetRepos: RepoSummary[],
-    options: { strategy: UpdateStrategy; autoStash: boolean }
+    options: { strategy: SyncStrategy; autoStash: boolean }
   ): Promise<RepoBatchResultItem[]> => {
-    const results = await window.gitViewer.updateProjectRepos(
+    const results = await window.gitViewer.syncRepositories(
       targetRepos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
       options
     );
@@ -1148,12 +1148,12 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCopyHarnessPlan = (repoScope?: RepoSummary) => {
+  const handleCopyCommitPlan = (repoScope?: RepoSummary) => {
     const scope = repoScope
       ? [repoScope]
       : orderedRepos.filter((r) => r.changes.length > 0);
     if (scope.length === 0) {
-      showToast('error', 'No changed files to export for Harness.');
+      showToast('error', 'No changed files to include in commit plan.');
       return;
     }
 
@@ -1190,7 +1190,7 @@ export const App: React.FC = () => {
 
     const promptText = `Git commit instructions — commit ONLY the approved files listed below and leave all excluded files untouched:\n\n${blocks.join('\n\n')}`;
     void navigator.clipboard.writeText(promptText);
-    showToast('success', 'Copied Harness commit / ignore instructions to clipboard.');
+    showToast('success', 'Copied commit / hold prompt to clipboard.');
   };
 
   const handleStageFile = async (repo: RepoSummary, file: ChangedFile) => {
@@ -1204,7 +1204,7 @@ export const App: React.FC = () => {
     await refreshWorkspace(rootPath, false);
   };
 
-  const handleRevertFile = async (repo: RepoSummary, file: ChangedFile) => {
+  const handleDiscardFile = async (repo: RepoSummary, file: ChangedFile) => {
     try {
       await window.gitViewer.discardFiles(
         repo.path,
@@ -1222,13 +1222,13 @@ export const App: React.FC = () => {
         'success',
         file.untracked
           ? `Deleted untracked file: ${file.path}`
-          : `Reverted changes: ${file.path}`
+          : `Discarded changes: ${file.path}`
       );
       await refreshWorkspace(rootPath, false);
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'Failed to revert file'
+        err instanceof Error ? err.message : 'Failed to discard file changes'
       );
     }
   };
@@ -1291,7 +1291,7 @@ export const App: React.FC = () => {
         <div className="top-bar-left">
           <div className="toolbar-group">
             <span
-              title="Git Multi-Repo Viewer"
+              title="GitSangam"
               style={{ display: 'inline-flex', alignItems: 'center' }}
             >
               <GitCompare
@@ -1421,10 +1421,10 @@ export const App: React.FC = () => {
               className="btn"
               onClick={() => setUpdateModalOpen(true)}
               disabled={repos.length === 0}
-              title="Update Project: Fetch & Pull latest code across all repos (Ctrl+T)"
+              title="Sync Repos: Fetch & Pull latest code across repositories (Ctrl+T)"
             >
               <Download size={13} />
-              Update Project
+              Sync Repos
             </button>
 
             <button
@@ -1442,7 +1442,7 @@ export const App: React.FC = () => {
                 <Flag size={11} />
                 Baseline active
                 <span
-                  title="Clear Harness baseline"
+                  title="Clear baseline"
                   onClick={handleClearBaseline}
                   style={{
                     cursor: 'pointer',
@@ -1459,7 +1459,7 @@ export const App: React.FC = () => {
                 className="btn"
                 onClick={handleSetBaseline}
                 disabled={repos.length === 0}
-                title="Snapshot current HEAD across all repos to track what your AI harness commits next"
+                title="Snapshot current HEAD across all repos to track subsequent commits and changes"
               >
                 <Flag size={13} /> Set Baseline
               </button>
@@ -1525,7 +1525,7 @@ export const App: React.FC = () => {
                 <GitCompare size={24} style={{ color: 'var(--accent)' }} />
                 <div>
                   <div style={{ fontSize: '1.308rem', fontWeight: 600 }}>
-                    Choose Workspace Root
+                    GitSangam
                   </div>
                   <div
                     style={{
@@ -1533,7 +1533,7 @@ export const App: React.FC = () => {
                       color: 'var(--text-secondary)'
                     }}
                   >
-                    Select a folder to discover and review all nested Git repositories
+                    Select a workspace folder to discover and manage all nested Git repositories
                   </div>
                 </div>
               </div>
@@ -1780,7 +1780,7 @@ export const App: React.FC = () => {
               onUnstageAllRepo={handleUnstageAllRepo}
               onStageManyFiles={handleStageManyFiles}
               onUnstageManyFiles={handleUnstageManyFiles}
-              onRevertFile={handleRevertFile}
+              onDiscardFile={handleDiscardFile}
               onIgnorePattern={handleIgnorePattern}
               onSkipWorktree={handleSkipWorktree}
               onRestoreSkipWorktreeRepo={handleRestoreSkipWorktreeRepo}
@@ -1789,7 +1789,7 @@ export const App: React.FC = () => {
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
-              onCopyHarnessPlan={handleCopyHarnessPlan}
+              onCopyCommitPlan={handleCopyCommitPlan}
               onOpenRepoInNewWindow={handleOpenRepoInNewWindow}
               onReorderRepo={handleReorderRepo}
               isCommitting={isCommitting}
@@ -2017,9 +2017,9 @@ export const App: React.FC = () => {
       )}
 
       {updateModalOpen && (
-        <UpdateProjectModal
+        <SyncRepositoriesModal
           repos={orderedRepos}
-          onRunUpdate={handleRunUpdateProject}
+          onRunSync={handleRunSyncRepositories}
           onClose={() => setUpdateModalOpen(false)}
         />
       )}

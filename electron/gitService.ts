@@ -23,7 +23,7 @@ import {
   RepoBatchTarget,
   RepoRefs,
   RepoSummary,
-  UpdateProjectOptions,
+  SyncRepoOptions,
   WorkspaceScanResult
 } from '../shared/types';
 import { detectLanguage } from './language';
@@ -1088,9 +1088,9 @@ export async function fetchAllRepos(
   });
 }
 
-export async function updateProjectRepos(
+export async function syncRepositories(
   repos: RepoBatchTarget[],
-  options: UpdateProjectOptions
+  options: SyncRepoOptions
 ): Promise<RepoBatchResultItem[]> {
   return mapWithConcurrency(repos, 6, async (repo) => {
     try {
@@ -1492,7 +1492,7 @@ export async function checkoutFilesFromRef(
   await runGit(repoPath, ['checkout', ref, '--', ...filePaths]);
 }
 
-export async function compareBranchWithCurrent(
+export async function compareBranches(
   repo: Pick<RepoSummary, 'id' | 'name' | 'path' | 'branch'>,
   targetBranch: string,
   mode: 'direct' | 'target-only' = 'direct',

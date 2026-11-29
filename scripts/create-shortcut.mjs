@@ -8,8 +8,8 @@ const rootDir = path.resolve(__dirname, '..');
 const exePath = path.join(
   rootDir,
   'release',
-  'Git Multi-Repo Viewer-win32-x64',
-  'Git Multi-Repo Viewer.exe'
+  'GitSangam-win32-x64',
+  'GitSangam.exe'
 );
 const workingDir = path.dirname(exePath);
 
@@ -26,7 +26,7 @@ if (process.platform !== 'win32') {
 }
 
 if (forceBuild || !fs.existsSync(exePath)) {
-  console.log('Packaging Git Multi-Repo Viewer.exe...');
+  console.log('Packaging GitSangam.exe...');
   execFileSync('npm.cmd', ['run', 'package'], {
     cwd: rootDir,
     stdio: 'inherit'
@@ -50,12 +50,12 @@ const psLines = [
 if (createDesktop) {
   psLines.push(
     "$desktopDir = [Environment]::GetFolderPath('Desktop')",
-    "$desktopLnk = Join-Path $desktopDir 'Git Multi-Repo Viewer.lnk'",
+    "$desktopLnk = Join-Path $desktopDir 'GitSangam.lnk'",
     '$s1 = $shell.CreateShortcut($desktopLnk)',
     '$s1.TargetPath = $target',
     '$s1.WorkingDirectory = $workdir',
     '$s1.IconLocation = $iconLoc',
-    "$s1.Description = 'Git Multi-Repo Viewer'",
+    "$s1.Description = 'GitSangam'",
     '$s1.Save()',
     'Write-Output "Desktop shortcut: $desktopLnk"'
   );
@@ -64,12 +64,12 @@ if (createDesktop) {
 if (createStartMenu) {
   psLines.push(
     "$programsDir = [Environment]::GetFolderPath('Programs')",
-    "$startLnk = Join-Path $programsDir 'Git Multi-Repo Viewer.lnk'",
+    "$startLnk = Join-Path $programsDir 'GitSangam.lnk'",
     '$s2 = $shell.CreateShortcut($startLnk)',
     '$s2.TargetPath = $target',
     '$s2.WorkingDirectory = $workdir',
     '$s2.IconLocation = $iconLoc',
-    "$s2.Description = 'Git Multi-Repo Viewer'",
+    "$s2.Description = 'GitSangam'",
     '$s2.Save()',
     'Write-Output "Start Menu shortcut: $startLnk"'
   );

@@ -165,7 +165,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
     }
     setLoading(true);
     try {
-      const res = await window.gitViewer.compareBranchWithCurrent(
+      const res = await window.gitViewer.compareBranches(
         {
           id: selectedRepo.id,
           name: selectedRepo.name,
@@ -509,7 +509,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                 setFileFilter('all');
               }
             }}
-            title="Show only files that currently differ between Base/Current and Target (git diff base target)"
+            title="Show only files that currently differ between Base/Current and Target (two-dot diff: git diff base target)"
           >
             Current vs Target
           </button>
@@ -517,7 +517,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
             style={{ flex: 1, justifyContent: 'center' }}
             className={diffScope === 'target-only' ? 'active' : ''}
             onClick={() => setDiffScope('target-only')}
-            title="Show only edits introduced on Target branch since branching (git diff HEAD...<branch>)"
+            title="Show all edits introduced on Target branch since branching (three-dot diff: git diff base...target)"
           >
             Only Target Edits
           </button>
@@ -650,7 +650,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                     <button
                       className="btn btn-primary"
                       style={{ padding: '2px 7px', fontSize: '0.808rem' }}
-                      title={`Pull ${selectedVisibleCount} selected file(s) from ${targetBranch} into working tree`}
+                      title={`Checkout ${selectedVisibleCount} selected file(s) from ${targetBranch} into working tree`}
                       onClick={() => {
                         if (!selectedRepo || !targetBranch) return;
                         const paths = allFiles
@@ -663,7 +663,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                         );
                       }}
                     >
-                      <Download size={11} /> Get ({selectedVisibleCount})
+                      <Download size={11} /> Checkout ({selectedVisibleCount})
                     </button>
                   </>
                 )}
@@ -767,7 +767,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                   <>
                     <button
                       className="mini-btn"
-                      title={`Pull ${f.path} from ${targetBranch} into working tree`}
+                      title={`Checkout ${f.path} from ${targetBranch} into working tree`}
                       onClick={() =>
                         void onGetFileFromRef(
                           selectedRepo.path,
@@ -776,7 +776,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                         )
                       }
                     >
-                      <Download size={10} /> Get
+                      <Download size={10} /> Checkout
                     </button>
                     <button
                       className="mini-btn"

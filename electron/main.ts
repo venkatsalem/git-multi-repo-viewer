@@ -34,7 +34,7 @@ import {
   cherryPickCommits,
   commitAcrossRepos,
   commitStagedAcrossRepos,
-  compareBranchWithCurrent,
+  compareBranches,
   deleteLocalBranch,
   discardFiles,
   fetchAllRepos,
@@ -52,9 +52,9 @@ import {
   setSkipWorktree,
   stageAllInRepo,
   stageFiles,
+  syncRepositories,
   unstageAllInRepo,
-  unstageFiles,
-  updateProjectRepos
+  unstageFiles
 } from './gitService';
 import {
   CommitActionTarget,
@@ -62,7 +62,7 @@ import {
   IgnoreTarget,
   RepoBatchTarget,
   RepoSummary,
-  UpdateProjectOptions
+  SyncRepoOptions
 } from '../shared/types';
 
 const windowInitialRootMap = new Map<number, string>();
@@ -155,8 +155,8 @@ function createWindow(initialRoot?: string): void {
     autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1f22' : '#f5f6f8',
     title: initialRoot
-      ? `Git Multi-Repo Viewer — ${path.basename(initialRoot)}`
-      : 'Git Multi-Repo Viewer',
+      ? `GitSangam — ${path.basename(initialRoot)}`
+      : 'GitSangam',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -225,7 +225,7 @@ function createWindow(initialRoot?: string): void {
   });
 }
 
-app.setAppUserModelId('com.venkat.git-multi-repo-viewer');
+app.setAppUserModelId('com.venkat.gitsangam');
 
 app.whenReady().then(() => {
   ipcMain.handle('workspace:pickFolder', async (e) => {
@@ -414,13 +414,13 @@ app.whenReady().then(() => {
   );
 
   ipcMain.handle(
-    'git:updateProjectRepos',
+    'git:syncRepositories',
     async (
       _e,
       repos: RepoBatchTarget[],
-      options: UpdateProjectOptions
+      options: SyncRepoOptions
     ) => {
-      return updateProjectRepos(repos, options);
+      return syncRepositories(repos, options);
     }
   );
 
@@ -481,7 +481,7 @@ app.whenReady().then(() => {
   );
 
   ipcMain.handle(
-    'git:compareBranchWithCurrent',
+    'git:compareBranches',
     async (
       _e,
       repo: Pick<RepoSummary, 'id' | 'name' | 'path' | 'branch'>,
@@ -489,7 +489,7 @@ app.whenReady().then(() => {
       mode?: 'direct' | 'target-only',
       baseBranch?: string
     ) => {
-      return compareBranchWithCurrent(repo, targetBranch, mode, baseBranch);
+      return compareBranches(repo, targetBranch, mode, baseBranch);
     }
   );
 
