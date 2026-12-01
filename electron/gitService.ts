@@ -37,6 +37,7 @@ const SKIP_DIRS = new Set([
   'venv',
   'dist',
   'dist-electron',
+  'release',
   'build',
   'target',
   'out',
@@ -110,10 +111,6 @@ export async function discoverGitRepos(
     const hasGit = entries.some((e) => e.name === '.git');
     if (hasGit) {
       repos.push(dir);
-      const hasSubmodules = entries.some((e) => e.name === '.gitmodules');
-      if (!hasSubmodules) {
-        return;
-      }
     }
 
     const subdirs = entries.filter(

@@ -195,6 +195,7 @@ export const App: React.FC = () => {
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const [autoScanEnabled, setAutoScanEnabled] = useState(true);
   const isScanningRef = useRef(false);
+  const streamProgressRef = useRef(false);
   const lastScanFinishedAtRef = useRef(0);
   const rootPathRef = useRef('');
   rootPathRef.current = rootPath;
@@ -338,6 +339,7 @@ export const App: React.FC = () => {
         );
       } finally {
         isScanningRef.current = false;
+        streamProgressRef.current = false;
         lastScanFinishedAtRef.current = Date.now();
         setIsScanning(false);
       }
@@ -386,6 +388,7 @@ export const App: React.FC = () => {
       setViewerState(null);
       setBaselineMap({});
       setBaselineTimestamp(null);
+      streamProgressRef.current = true;
       setIsScanning(true);
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       await refreshWorkspace(
@@ -400,11 +403,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     const unsubProgress = window.gitViewer.onScanProgress((payload) => {
       if (
+        !streamProgressRef.current ||
         payload.rootPath.toLowerCase() !== rootPathRef.current.toLowerCase()
       ) {
         return;
       }
-      setRepos((prev) => (prev.length === 0 ? payload.repos : prev));
+      setRepos(payload.repos);
     });
     const preloadTimer = setTimeout(() => {
       void import('./components/DiffPane');
