@@ -130,6 +130,44 @@ function saveWindowState(state: WindowState): void {
   }
 }
 
+let cachedLastWorkspaceRoot: string | null = null;
+
+function getWorkspaceStatePath(): string {
+  return path.join(app.getPath('userData'), 'workspace-state.json');
+}
+
+function loadLastWorkspaceRoot(): string | null {
+  try {
+    const raw = fs.readFileSync(getWorkspaceStatePath(), 'utf8');
+    const parsed = JSON.parse(raw) as { lastRootPath?: unknown };
+    const candidate =
+      typeof parsed.lastRootPath === 'string' ? parsed.lastRootPath.trim() : '';
+    if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      cachedLastWorkspaceRoot = candidate;
+      return candidate;
+    }
+  } catch {
+    // ignore missing or malformed workspace state
+  }
+  return null;
+}
+
+function saveLastWorkspaceRoot(rootPath: string): void {
+  const clean = rootPath.trim();
+  if (!clean || clean === cachedLastWorkspaceRoot) return;
+  try {
+    if (!fs.existsSync(clean) || !fs.statSync(clean).isDirectory()) return;
+    cachedLastWorkspaceRoot = clean;
+    fs.writeFileSync(
+      getWorkspaceStatePath(),
+      JSON.stringify({ lastRootPath: clean }, null, 2),
+      'utf8'
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
 function getAppIconPath(): string | undefined {
   const file =
     process.platform === 'win32'
@@ -261,6 +299,10 @@ app.whenReady().then(() => {
     if (cliArg && cliArg !== '.' && fs.existsSync(cliArg)) {
       return { rootPath: cliArg, isExplicit: true };
     }
+    const lastRoot = loadLastWorkspaceRoot();
+    if (lastRoot) {
+      return { rootPath: lastRoot, isExplicit: true };
+    }
     const suggested = 'd:\\Venkat\\Apps';
     if (fs.existsSync(suggested)) {
       return { rootPath: suggested, isExplicit: false };
@@ -268,8 +310,17 @@ app.whenReady().then(() => {
     return { rootPath: process.cwd(), isExplicit: false };
   });
 
-  ipcMain.handle('workspace:scan', async (_e, rootPath: string) => {
-    return scanWorkspace(rootPath);
+  ipcMain.handle('workspace:scan', async (e, rootPath: string) => {
+    saveLastWorkspaceRoot(rootPath);
+    return scanWorkspace(rootPath, (partialRepos, totalCount) => {
+      if (!e.sender.isDestroyed()) {
+        e.sender.send('workspace:scan-progress', {
+          rootPath,
+          repos: partialRepos,
+          totalCount
+        });
+      }
+    });
   });
 
   ipcMain.handle('workspace:watch', async () => {

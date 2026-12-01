@@ -27,6 +27,7 @@ async function main() {
       /^\/electron($|\/)/,
       /^\/shared($|\/)/,
       /^\/scripts($|\/)/,
+      /^\/\.git($|\/)/,
       /^\/node_modules($|\/)/,
       /^\/release($|\/)/,
       /^\/tsconfig.*\.json$/,

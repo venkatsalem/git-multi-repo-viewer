@@ -115,6 +115,13 @@ export interface GitViewerApi {
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
   onWorkspaceChanged: (callback: () => void) => () => void;
+  onScanProgress: (
+    callback: (payload: {
+      rootPath: string;
+      repos: RepoSummary[];
+      totalCount: number;
+    }) => void
+  ) => () => void;
   setThemeSource: (source: 'system' | 'light' | 'dark') => Promise<void>;
   showInExplorer: (targetPath: string, isFile?: boolean) => Promise<void>;
   openTerminal: (targetPath: string) => Promise<void>;
@@ -196,6 +203,16 @@ const api: GitViewerApi = {
     ipcRenderer.on('workspace:changed', handler);
     return () => {
       ipcRenderer.removeListener('workspace:changed', handler);
+    };
+  },
+  onScanProgress: (callback) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      payload: { rootPath: string; repos: RepoSummary[]; totalCount: number }
+    ) => callback(payload);
+    ipcRenderer.on('workspace:scan-progress', handler);
+    return () => {
+      ipcRenderer.removeListener('workspace:scan-progress', handler);
     };
   },
   setThemeSource: (source) => ipcRenderer.invoke('theme:setSource', source),

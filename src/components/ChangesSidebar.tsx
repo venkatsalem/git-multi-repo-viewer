@@ -103,6 +103,7 @@ interface ChangesSidebarProps {
     position: 'before' | 'after'
   ) => void;
   isCommitting: boolean;
+  isScanning?: boolean;
   baselineMap: Record<string, string>;
 }
 
@@ -152,6 +153,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenRepoInNewWindow,
   onReorderRepo,
   isCommitting,
+  isScanning = false,
   baselineMap
 }) => {
   const [filterText, setFilterText] = useState('');
@@ -589,7 +591,9 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           <div className="empty-state" style={{ padding: 20 }}>
             <div style={{ fontSize: '0.962rem' }}>
               {repos.length === 0
-                ? 'No Git repositories found under this root.'
+                ? isScanning
+                  ? 'Scanning repositories...'
+                  : 'No Git repositories found under this root.'
                 : changeFilter === 'staged'
                   ? 'No staged changes across repositories.'
                   : changeFilter === 'unstaged'

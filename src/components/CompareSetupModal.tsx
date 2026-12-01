@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FolderTree, GitBranch, GitCompare, History, X } from 'lucide-react';
 import { BranchListResult, FileEntry, RepoSummary } from '../../shared/types';
-import { CompareSlot } from './DiffPane';
+import type { CompareSlot } from './DiffPane';
 
 export interface CompareSetupSeed {
   mode: 'branches' | 'file';

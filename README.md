@@ -20,6 +20,8 @@ npm install
 npm start
 ```
 
+> If `NODE_ENV=production` is set globally on your machine, use `npm install --include=dev` so build tools (`typescript`, `vite`, `electron`) are installed.
+
 For hot-reload development:
 
 ```bash

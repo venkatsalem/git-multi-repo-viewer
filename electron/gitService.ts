@@ -110,6 +110,10 @@ export async function discoverGitRepos(
     const hasGit = entries.some((e) => e.name === '.git');
     if (hasGit) {
       repos.push(dir);
+      const hasSubmodules = entries.some((e) => e.name === '.gitmodules');
+      if (!hasSubmodules) {
+        return;
+      }
     }
 
     const subdirs = entries.filter(
@@ -302,24 +306,45 @@ export async function getRepoSummary(
 }
 
 export async function scanWorkspace(
-  rootPath: string
+  rootPath: string,
+  onProgress?: (partialRepos: RepoSummary[], totalCount: number) => void
 ): Promise<WorkspaceScanResult> {
   const repoPaths = await discoverGitRepos(rootPath, 5);
-  const repos = await Promise.all(
-    repoPaths.map((rp) => getRepoSummary(rootPath, rp))
+  const completed: RepoSummary[] = [];
+  let lastEmitAt = 0;
+
+  const sortRepos = (list: RepoSummary[]) => {
+    list.sort((a, b) => {
+      const aActive = a.changes.length > 0 || a.ahead > 0 ? 0 : 1;
+      const bActive = b.changes.length > 0 || b.ahead > 0 ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.name.localeCompare(b.name);
+    });
+  };
+
+  const emitProgress = (force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastEmitAt < 80) return;
+    lastEmitAt = now;
+    const snapshot = [...completed];
+    sortRepos(snapshot);
+    onProgress(snapshot, repoPaths.length);
+  };
+
+  await Promise.all(
+    repoPaths.map(async (rp) => {
+      const summary = await getRepoSummary(rootPath, rp);
+      completed.push(summary);
+      emitProgress(false);
+    })
   );
 
-  // Sort dirty / ahead repos first, then alphabetically
-  repos.sort((a, b) => {
-    const aActive = a.changes.length > 0 || a.ahead > 0 ? 0 : 1;
-    const bActive = b.changes.length > 0 || b.ahead > 0 ? 0 : 1;
-    if (aActive !== bActive) return aActive - bActive;
-    return a.name.localeCompare(b.name);
-  });
+  sortRepos(completed);
 
   return {
     rootPath,
-    repos,
+    repos: completed,
     scannedAt: Date.now()
   };
 }

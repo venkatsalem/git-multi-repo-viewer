@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import '../monacoSetup';
 import { DiffEditor, Editor } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
 import {

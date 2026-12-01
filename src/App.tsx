@@ -1,4 +1,6 @@
 import React, {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,11 +40,14 @@ import {
 import { ChangesSidebar, makeChangeKey } from './components/ChangesSidebar';
 import { CommitExplorerSidebar } from './components/CommitExplorerSidebar';
 import { BranchCompareSidebar } from './components/BranchCompareSidebar';
-import {
+import type {
   ActiveViewerState,
-  CompareSlot,
-  DiffPane
+  CompareSlot
 } from './components/DiffPane';
+
+const DiffPane = lazy(() =>
+  import('./components/DiffPane').then((m) => ({ default: m.DiffPane }))
+);
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
 import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
@@ -190,6 +195,9 @@ export const App: React.FC = () => {
   const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const [autoScanEnabled, setAutoScanEnabled] = useState(true);
   const isScanningRef = useRef(false);
+  const lastScanFinishedAtRef = useRef(0);
+  const rootPathRef = useRef('');
+  rootPathRef.current = rootPath;
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('changes');
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -330,6 +338,7 @@ export const App: React.FC = () => {
         );
       } finally {
         isScanningRef.current = false;
+        lastScanFinishedAtRef.current = Date.now();
         setIsScanning(false);
       }
     },
@@ -348,6 +357,12 @@ export const App: React.FC = () => {
   }, []);
 
   const removeRecentRoot = useCallback((pathToRemove: string) => {
+    if (
+      localStorage.getItem('gmrv.rootPath')?.toLowerCase() ===
+      pathToRemove.toLowerCase()
+    ) {
+      localStorage.removeItem('gmrv.rootPath');
+    }
     setRecentRoots((prev) => {
       const next = prev.filter((p) => p !== pathToRemove);
       localStorage.setItem('gmrv.recentRoots', JSON.stringify(next));
@@ -359,6 +374,10 @@ export const App: React.FC = () => {
     async (targetRoot: string) => {
       const clean = targetRoot.trim();
       if (!clean) return;
+      localStorage.setItem('gmrv.rootPath', clean);
+      if (rootPathRef.current && rootPathRef.current !== clean) {
+        setRepos([]);
+      }
       setRootPath(clean);
       recordRecentRoot(clean);
       document.title = `GitSangam — ${clean}`;
@@ -367,20 +386,48 @@ export const App: React.FC = () => {
       setViewerState(null);
       setBaselineMap({});
       setBaselineTimestamp(null);
-      await refreshWorkspace(clean, true);
+      setIsScanning(true);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await refreshWorkspace(
+        clean,
+        activeTab === 'commits' || baselineTimestamp !== null
+      );
     },
-    [recordRecentRoot, refreshWorkspace]
+    [recordRecentRoot, refreshWorkspace, activeTab, baselineTimestamp]
   );
 
-  // Initial startup: open explicit new-window/CLI root immediately, otherwise prompt user to choose
+  // Subscribe to progressive repo scan updates & preload Monaco DiffPane after first paint
+  useEffect(() => {
+    const unsubProgress = window.gitViewer.onScanProgress((payload) => {
+      if (
+        payload.rootPath.toLowerCase() !== rootPathRef.current.toLowerCase()
+      ) {
+        return;
+      }
+      setRepos((prev) => (prev.length === 0 ? payload.repos : prev));
+    });
+    const preloadTimer = setTimeout(() => {
+      void import('./components/DiffPane');
+    }, 150);
+    return () => {
+      unsubProgress();
+      clearTimeout(preloadTimer);
+    };
+  }, []);
+
+  // Initial startup: open explicit CLI / new-window root or restore the last opened folder
   useEffect(() => {
     const init = async () => {
       const info = await window.gitViewer.getInitialRoot();
+      setSuggestedRoot(info.rootPath);
+      setManualPath(info.rootPath);
       if (info.isExplicit) {
         await openRootInCurrentWindow(info.rootPath);
-      } else {
-        setSuggestedRoot(info.rootPath);
-        setManualPath(info.rootPath);
+        return;
+      }
+      const savedRoot = localStorage.getItem('gmrv.rootPath') || recentRoots[0];
+      if (savedRoot) {
+        await openRootInCurrentWindow(savedRoot);
       }
     };
     void init();
@@ -399,6 +446,7 @@ export const App: React.FC = () => {
       : null;
 
     const onFocus = () => {
+      if (Date.now() - lastScanFinishedAtRef.current < 2500) return;
       void refreshWorkspace(rootPath, shouldRefreshCommits);
     };
     window.addEventListener('focus', onFocus);
@@ -1793,6 +1841,7 @@ export const App: React.FC = () => {
               onOpenRepoInNewWindow={handleOpenRepoInNewWindow}
               onReorderRepo={handleReorderRepo}
               isCommitting={isCommitting}
+              isScanning={isScanning}
               baselineMap={baselineMap}
             />
           )}
@@ -1974,33 +2023,41 @@ export const App: React.FC = () => {
           </>
         )}
 
-        <DiffPane
-          viewerState={viewerState}
-          repos={orderedRepos}
-          baselineMap={baselineMap}
-          resolvedTheme={resolvedTheme}
-          editorFont={fontPreferences.editorFont}
-          editorFontSize={fontPreferences.editorFontSize}
-          onChangeViewerState={setViewerState}
-          onUpdateCompareSlots={(left, right) => {
-            setCompareLeft(left);
-            setCompareRight(right);
-            setViewerState({ mode: 'custom-compare', left, right });
-          }}
-          onOpenCompareSetup={() =>
-            openCompareSetup(
-              viewerState?.mode === 'custom-compare'
-                ? {
-                    mode: 'file',
-                    repoId: orderedRepos.find(
-                      (r) => r.path === viewerState.left.repoPath
-                    )?.id,
-                    filePath: viewerState.left.filePath
-                  }
-                : { mode: 'branches' }
-            )
+        <Suspense
+          fallback={
+            <div className="editor-area">
+              <div className="empty-state">Loading diff viewer...</div>
+            </div>
           }
-        />
+        >
+          <DiffPane
+            viewerState={viewerState}
+            repos={orderedRepos}
+            baselineMap={baselineMap}
+            resolvedTheme={resolvedTheme}
+            editorFont={fontPreferences.editorFont}
+            editorFontSize={fontPreferences.editorFontSize}
+            onChangeViewerState={setViewerState}
+            onUpdateCompareSlots={(left, right) => {
+              setCompareLeft(left);
+              setCompareRight(right);
+              setViewerState({ mode: 'custom-compare', left, right });
+            }}
+            onOpenCompareSetup={() =>
+              openCompareSetup(
+                viewerState?.mode === 'custom-compare'
+                  ? {
+                      mode: 'file',
+                      repoId: orderedRepos.find(
+                        (r) => r.path === viewerState.left.repoPath
+                      )?.id,
+                      filePath: viewerState.left.filePath
+                    }
+                  : { mode: 'branches' }
+              )
+            }
+          />
+        </Suspense>
         </div>
       )}
 
