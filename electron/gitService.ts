@@ -19,6 +19,8 @@ import {
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
+  PushResultItem,
+  PushTarget,
   RepoBatchResultItem,
   RepoBatchTarget,
   RepoRefs,
@@ -1030,6 +1032,153 @@ export async function runGitRemoteAction(
       error: err instanceof Error ? err.message : String(err)
     };
   }
+}
+
+async function resolveUpstreamForPush(
+  repoPath: string
+): Promise<{ remote: string; mergeRef: string; displayTarget: string }> {
+  const branch = (await runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  if (!branch || branch === 'HEAD') {
+    throw new Error('Cannot push: repository is in detached HEAD state.');
+  }
+
+  let remote = '';
+  let merge = '';
+  try {
+    remote = (await runGit(repoPath, ['config', '--get', `branch.${branch}.remote`])).trim();
+  } catch {
+    remote = '';
+  }
+  try {
+    merge = (await runGit(repoPath, ['config', '--get', `branch.${branch}.merge`])).trim();
+  } catch {
+    merge = '';
+  }
+
+  if (remote && merge) {
+    const mergeRef = merge.startsWith('refs/') ? merge : `refs/heads/${merge}`;
+    const shortBranch = mergeRef.replace(/^refs\/heads\//, '');
+    return {
+      remote,
+      mergeRef,
+      displayTarget: `${remote}/${shortBranch}`
+    };
+  }
+
+  let upstream = '';
+  try {
+    upstream = (
+      await runGit(repoPath, [
+        'rev-parse',
+        '--abbrev-ref',
+        '--symbolic-full-name',
+        '@{u}'
+      ])
+    ).trim();
+  } catch {
+    upstream = '';
+  }
+
+  if (upstream) {
+    const slashIdx = upstream.indexOf('/');
+    if (slashIdx > 0 && slashIdx < upstream.length - 1) {
+      const fallbackRemote = upstream.slice(0, slashIdx);
+      const remoteBranch = upstream.slice(slashIdx + 1);
+      return {
+        remote: fallbackRemote,
+        mergeRef: `refs/heads/${remoteBranch}`,
+        displayTarget: `${fallbackRemote}/${remoteBranch}`
+      };
+    }
+  }
+
+  throw new Error(`No upstream branch configured for '${branch}'.`);
+}
+
+export async function pushCommits(
+  targets: PushTarget[]
+): Promise<PushResultItem[]> {
+  return mapWithConcurrency(targets, 4, async (target): Promise<PushResultItem> => {
+    try {
+      const headSha = (
+        await runGit(target.repoPath, ['rev-parse', 'HEAD'])
+      ).trim();
+
+      if (!target.commitSha || target.commitSha === headSha) {
+        await execFileAsync(
+          'git',
+          ['-c', 'core.quotepath=false', 'push'],
+          {
+            cwd: target.repoPath,
+            maxBuffer: GIT_MAX_BUFFER,
+            windowsHide: true
+          }
+        );
+        return {
+          repoId: target.repoId,
+          repoName: target.repoName,
+          repoPath: target.repoPath,
+          ok: true,
+          summary: 'Pushed branch'
+        };
+      }
+
+      try {
+        await runGit(target.repoPath, [
+          'merge-base',
+          '--is-ancestor',
+          target.commitSha,
+          'HEAD'
+        ]);
+      } catch {
+        return {
+          repoId: target.repoId,
+          repoName: target.repoName,
+          repoPath: target.repoPath,
+          ok: false,
+          summary: '',
+          error: 'Selected commit is not on the current branch.'
+        };
+      }
+
+      const { remote, mergeRef, displayTarget } = await resolveUpstreamForPush(
+        target.repoPath
+      );
+
+      await execFileAsync(
+        'git',
+        [
+          '-c',
+          'core.quotepath=false',
+          'push',
+          remote,
+          `${target.commitSha}:${mergeRef}`
+        ],
+        {
+          cwd: target.repoPath,
+          maxBuffer: GIT_MAX_BUFFER,
+          windowsHide: true
+        }
+      );
+
+      return {
+        repoId: target.repoId,
+        repoName: target.repoName,
+        repoPath: target.repoPath,
+        ok: true,
+        summary: `Pushed up to ${target.commitSha.slice(0, 7)} → ${displayTarget}`
+      };
+    } catch (err) {
+      return {
+        repoId: target.repoId,
+        repoName: target.repoName,
+        repoPath: target.repoPath,
+        ok: false,
+        summary: '',
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  });
 }
 
 async function mapWithConcurrency<T, R>(

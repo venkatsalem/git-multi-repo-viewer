@@ -46,6 +46,7 @@ import {
   getSkipWorktreeFiles,
   ignorePatternInRepo,
   listRepoFiles,
+  pushCommits,
   readFileContent,
   runGitRemoteAction,
   scanWorkspace,
@@ -60,6 +61,7 @@ import {
   CommitActionTarget,
   CompareSource,
   IgnoreTarget,
+  PushTarget,
   RepoBatchTarget,
   RepoSummary,
   SyncRepoOptions
@@ -456,6 +458,10 @@ app.whenReady().then(() => {
       return runGitRemoteAction(repoPath, action);
     }
   );
+
+  ipcMain.handle('git:pushCommits', async (_e, targets: PushTarget[]) => {
+    return pushCommits(targets);
+  });
 
   ipcMain.handle(
     'git:fetchAllRepos',

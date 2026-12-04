@@ -166,7 +166,7 @@ export const SyncRepositoriesModal: React.FC<SyncRepositoriesModalProps> = ({
         <div className="settings-modal-header">
           <div className="modal-title">
             <Download size={17} style={{ color: 'var(--accent)' }} />
-            <span>Sync Repositories (Fetch &amp; Pull)</span>
+            <span>Pull Repositories</span>
           </div>
           <button
             className="icon-btn"
@@ -395,7 +395,7 @@ export const SyncRepositoriesModal: React.FC<SyncRepositoriesModalProps> = ({
             }}
           >
             {isRunning
-              ? `Fetching & pulling ${selectedRepos.length} repo(s)...`
+              ? `Pulling ${selectedRepos.length} repo(s)...`
               : `${selectedRepos.length} of ${repos.length} repo(s) selected`}
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -413,10 +413,10 @@ export const SyncRepositoriesModal: React.FC<SyncRepositoriesModalProps> = ({
             >
               <RefreshCw size={13} className={isRunning ? 'spin' : ''} />
               {isRunning
-                ? 'Syncing...'
+                ? 'Pulling...'
                 : results
-                  ? 'Sync Again'
-                  : `Fetch & Pull (${selectedRepos.length})`}
+                  ? 'Pull Again'
+                  : `Pull (${selectedRepos.length})`}
             </button>
           </div>
         </div>

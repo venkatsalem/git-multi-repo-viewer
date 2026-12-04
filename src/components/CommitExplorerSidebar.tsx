@@ -9,12 +9,15 @@ import {
   Search,
   Square,
   SquareMinus,
-  SquarePlus
+  SquarePlus,
+  Upload
 } from 'lucide-react';
 import {
   BranchListResult,
   CommitFileChange,
   CommitInfo,
+  PushResultItem,
+  PushTarget,
   RepoSummary
 } from '../../shared/types';
 import {
@@ -39,6 +42,7 @@ interface CommitExplorerSidebarProps {
     shas: string[],
     noCommit: boolean
   ) => Promise<void>;
+  onPushCommits: (targets: PushTarget[]) => Promise<PushResultItem[]>;
   onGetFileFromRef: (
     repoPath: string,
     ref: string,
@@ -49,6 +53,127 @@ interface CommitExplorerSidebarProps {
 }
 
 type CommitFilterMode = 'all' | 'unpushed' | 'baseline';
+
+interface PlannedRepoPush {
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  targetCommit: CommitInfo;
+  includedCount: number;
+  extraAncestors: CommitInfo[];
+  isFullBranchPush: boolean;
+}
+
+function getUnpushedAncestors(
+  startSha: string,
+  bySha: Map<string, CommitInfo>
+): Set<string> {
+  const visited = new Set<string>();
+  const stack = [startSha];
+  while (stack.length > 0) {
+    const sha = stack.pop()!;
+    if (visited.has(sha)) continue;
+    const commit = bySha.get(sha);
+    if (!commit) continue;
+    visited.add(sha);
+    for (const parentSha of commit.parentShas) {
+      if (bySha.has(parentSha) && !visited.has(parentSha)) {
+        stack.push(parentSha);
+      }
+    }
+  }
+  return visited;
+}
+
+function buildPushPlan(
+  selectedUnpushed: CommitInfo[],
+  allSourceCommits: CommitInfo[],
+  repos: RepoSummary[]
+): PlannedRepoPush[] {
+  if (selectedUnpushed.length === 0) return [];
+
+  const unpushedByRepo = new Map<string, Map<string, CommitInfo>>();
+  const orderIndexByKey = new Map<string, number>();
+  allSourceCommits.forEach((c, idx) => {
+    orderIndexByKey.set(`${c.repoId}::${c.sha}`, idx);
+    if (!c.unpushed) return;
+    let map = unpushedByRepo.get(c.repoId);
+    if (!map) {
+      map = new Map<string, CommitInfo>();
+      unpushedByRepo.set(c.repoId, map);
+    }
+    map.set(c.sha, c);
+  });
+
+  const selectedByRepo = new Map<string, CommitInfo[]>();
+  for (const c of selectedUnpushed) {
+    const list = selectedByRepo.get(c.repoId) ?? [];
+    list.push(c);
+    selectedByRepo.set(c.repoId, list);
+  }
+
+  const repoById = new Map(repos.map((r) => [r.id, r]));
+  const plans: PlannedRepoPush[] = [];
+
+  for (const [repoId, chosenList] of selectedByRepo.entries()) {
+    const bySha = unpushedByRepo.get(repoId) ?? new Map<string, CommitInfo>();
+    const chosenShas = new Set(chosenList.map((c) => c.sha));
+
+    let targetCommit = chosenList[0];
+    let bestAncestors = getUnpushedAncestors(targetCommit.sha, bySha);
+
+    for (let i = 1; i < chosenList.length; i++) {
+      const candidate = chosenList[i];
+      const ancestors = getUnpushedAncestors(candidate.sha, bySha);
+      if (ancestors.size > bestAncestors.size) {
+        targetCommit = candidate;
+        bestAncestors = ancestors;
+      } else if (ancestors.size === bestAncestors.size) {
+        const candidateIdx =
+          orderIndexByKey.get(`${candidate.repoId}::${candidate.sha}`) ??
+          Number.MAX_SAFE_INTEGER;
+        const targetIdx =
+          orderIndexByKey.get(`${targetCommit.repoId}::${targetCommit.sha}`) ??
+          Number.MAX_SAFE_INTEGER;
+        if (
+          candidateIdx < targetIdx ||
+          (candidateIdx === targetIdx &&
+            candidate.timestamp > targetCommit.timestamp)
+        ) {
+          targetCommit = candidate;
+          bestAncestors = ancestors;
+        }
+      }
+    }
+
+    const extraAncestors: CommitInfo[] = [];
+    for (const sha of bestAncestors) {
+      if (!chosenShas.has(sha)) {
+        const commit = bySha.get(sha);
+        if (commit) extraAncestors.push(commit);
+      }
+    }
+    extraAncestors.sort((a, b) => a.timestamp - b.timestamp);
+
+    const repo = repoById.get(repoId);
+    const includedCount = Math.max(1, bestAncestors.size);
+    const isFullBranchPush =
+      repo?.headSha === targetCommit.sha ||
+      (bestAncestors.size >= bySha.size && bySha.size > 0);
+
+    plans.push({
+      repoId,
+      repoName: targetCommit.repoName,
+      repoPath: targetCommit.repoPath,
+      targetCommit,
+      includedCount,
+      extraAncestors,
+      isFullBranchPush
+    });
+  }
+
+  return plans;
+}
 
 function formatRelativeTime(tsSeconds: number): string {
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - tsSeconds));
@@ -70,6 +195,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   selectedCommitFile,
   onSelectCommitFile,
   onCherryPickCommits,
+  onPushCommits,
   onGetFileFromRef,
   onCompareWithA,
   onCompareWithB
@@ -85,6 +211,12 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     new Set()
   );
   const [isCherryPicking, setIsCherryPicking] = useState(false);
+  const [isPushing, setIsPushing] = useState(false);
+  const [branchRefreshTick, setBranchRefreshTick] = useState(0);
+  const [pendingPushPlan, setPendingPushPlan] = useState<{
+    items: PlannedRepoPush[];
+    clearCheckedOnSuccess: boolean;
+  } | null>(null);
   const [filterMode, setFilterMode] = useState<CommitFilterMode>('all');
   const [searchText, setSearchText] = useState('');
   const [commitFiles, setCommitFiles] = useState<CommitFileChange[]>([]);
@@ -99,6 +231,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   useEffect(() => {
     setSelectedBranchRef('');
     setCheckedCommitKeys(new Set());
+    setPendingPushPlan(null);
     if (!selectedRepo) {
       setRepoBranches(null);
       return;
@@ -138,7 +271,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedRepo, selectedBranchRef]);
+  }, [selectedRepo, selectedBranchRef, branchRefreshTick]);
 
   useEffect(() => {
     if (!selectedCommit) {
@@ -214,6 +347,46 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
 
   const checkedCommitCount = checkedCommitKeys.size;
 
+  const checkedUnpushedCommits = useMemo(() => {
+    const list: CommitInfo[] = [];
+    for (const c of sourceCommits) {
+      if (!c.unpushed) continue;
+      if (checkedCommitKeys.has(`${c.repoId}::${c.sha}`)) {
+        list.push(c);
+      }
+    }
+    return list;
+  }, [sourceCommits, checkedCommitKeys]);
+
+  const checkedPushPlan = useMemo(
+    () => buildPushPlan(checkedUnpushedCommits, sourceCommits, repos),
+    [checkedUnpushedCommits, sourceCommits, repos]
+  );
+
+  const checkedPushTotalCount = useMemo(
+    () => checkedPushPlan.reduce((sum, p) => sum + p.includedCount, 0),
+    [checkedPushPlan]
+  );
+
+  const checkedPushExtraCount = useMemo(
+    () => checkedPushPlan.reduce((sum, p) => sum + p.extraAncestors.length, 0),
+    [checkedPushPlan]
+  );
+
+  const aheadRepos = useMemo(
+    () =>
+      repos.filter(
+        (r) =>
+          r.ahead > 0 && (selectedRepoId === 'ALL' || r.id === selectedRepoId)
+      ),
+    [repos, selectedRepoId]
+  );
+
+  const totalAheadCount = useMemo(
+    () => aheadRepos.reduce((sum, r) => sum + r.ahead, 0),
+    [aheadRepos]
+  );
+
   const toggleCommitCheck = (key: string) => {
     setCheckedCommitKeys((prev) => {
       const next = new Set(prev);
@@ -237,6 +410,79 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
       setCheckedCommitKeys(new Set());
     } finally {
       setIsCherryPicking(false);
+    }
+  };
+
+  const executePushPlan = async (
+    items: PlannedRepoPush[],
+    clearCheckedOnSuccess: boolean
+  ) => {
+    if (items.length === 0 || isPushing) return;
+    setIsPushing(true);
+    try {
+      const targets: PushTarget[] = items.map((item) => ({
+        repoId: item.repoId,
+        repoName: item.repoName,
+        repoPath: item.repoPath,
+        commitSha: item.isFullBranchPush ? undefined : item.targetCommit.sha
+      }));
+      const results = await onPushCommits(targets);
+      setPendingPushPlan(null);
+      if (selectedRepo && selectedBranchRef) {
+        setBranchRefreshTick((t) => t + 1);
+      }
+      if (clearCheckedOnSuccess) {
+        const succeededRepoIds = new Set(
+          results.filter((r) => r.ok).map((r) => r.repoId)
+        );
+        if (succeededRepoIds.size > 0) {
+          setCheckedCommitKeys((prev) => {
+            const next = new Set<string>();
+            for (const key of prev) {
+              const sepIdx = key.indexOf('::');
+              const repoId = sepIdx >= 0 ? key.slice(0, sepIdx) : '';
+              if (!succeededRepoIds.has(repoId)) {
+                next.add(key);
+              }
+            }
+            return next;
+          });
+        }
+      }
+    } finally {
+      setIsPushing(false);
+    }
+  };
+
+  const requestPushPlan = (
+    items: PlannedRepoPush[],
+    clearCheckedOnSuccess: boolean
+  ) => {
+    if (items.length === 0 || isPushing) return;
+    const hasExtraAncestors = items.some((p) => p.extraAncestors.length > 0);
+    if (hasExtraAncestors) {
+      setPendingPushPlan({ items, clearCheckedOnSuccess });
+      return;
+    }
+    void executePushPlan(items, clearCheckedOnSuccess);
+  };
+
+  const handlePushAllAhead = async () => {
+    if (aheadRepos.length === 0 || isPushing) return;
+    setIsPushing(true);
+    try {
+      const targets: PushTarget[] = aheadRepos.map((r) => ({
+        repoId: r.id,
+        repoName: r.name,
+        repoPath: r.path
+      }));
+      await onPushCommits(targets);
+      setPendingPushPlan(null);
+      if (selectedRepo && selectedBranchRef) {
+        setBranchRefreshTick((t) => t + 1);
+      }
+    } finally {
+      setIsPushing(false);
     }
   };
 
@@ -406,22 +652,66 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
         />
       </div>
 
+      {totalAheadCount > 0 && (
+        <div className="unpushed-quick-bar">
+          <span className="unpushed-quick-label">
+            ↑{totalAheadCount} unpushed across {aheadRepos.length}{' '}
+            {aheadRepos.length === 1 ? 'repo' : 'repos'}
+          </span>
+          <button
+            className="btn-push"
+            disabled={isPushing || isCherryPicking}
+            onClick={() => void handlePushAllAhead()}
+            title={
+              aheadRepos.length === 1
+                ? `Push all ${totalAheadCount} unpushed commit(s) in ${aheadRepos[0].name}`
+                : `Push all ${totalAheadCount} unpushed commits across ${aheadRepos.length} repositories`
+            }
+          >
+            <Upload size={11} />
+            {isPushing
+              ? 'Pushing...'
+              : aheadRepos.length === 1
+                ? `Push (${totalAheadCount})`
+                : `Push All (${totalAheadCount})`}
+          </button>
+        </div>
+      )}
+
       {checkedCommitCount > 0 && (
         <div className="cherry-pick-bar">
           <span style={{ fontSize: '0.846rem', color: 'var(--text-secondary)' }}>
             {checkedCommitCount} selected
           </span>
-          <div style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+          <div style={{ display: 'flex', gap: 4, marginLeft: 'auto', flexWrap: 'wrap' }}>
             <button
               className="mini-btn"
-              disabled={isCherryPicking}
-              onClick={() => setCheckedCommitKeys(new Set())}
+              disabled={isCherryPicking || isPushing}
+              onClick={() => {
+                setCheckedCommitKeys(new Set());
+                setPendingPushPlan(null);
+              }}
             >
               Clear
             </button>
+            {checkedPushPlan.length > 0 && (
+              <button
+                className="btn-push"
+                disabled={isPushing || isCherryPicking}
+                title={
+                  checkedPushExtraCount > 0
+                    ? `Push up to selected unpushed commit(s) (${checkedPushTotalCount} total, including ${checkedPushExtraCount} earlier unpushed ancestor commit(s))`
+                    : `Push ${checkedPushTotalCount} selected unpushed commit(s)`
+                }
+                onClick={() => requestPushPlan(checkedPushPlan, true)}
+              >
+                <Upload size={11} />
+                {isPushing ? 'Pushing...' : `Push (${checkedPushTotalCount})`}
+              </button>
+            )}
             <button
               className="mini-btn"
-              disabled={isCherryPicking}
+              disabled={isCherryPicking || isPushing}
               title="Apply selected commit changes to working tree WITHOUT committing (git cherry-pick -n)"
               onClick={() => void handleRunCherryPick(true)}
             >
@@ -430,13 +720,54 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
             <button
               className="btn btn-primary"
               style={{ padding: '2px 8px', fontSize: '0.846rem' }}
-              disabled={isCherryPicking}
+              disabled={isCherryPicking || isPushing}
               title="Cherry-pick selected commits onto each repo's current branch"
               onClick={() => void handleRunCherryPick(false)}
             >
               {isCherryPicking
                 ? 'Picking...'
                 : `Cherry-Pick (${checkedCommitCount})`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pendingPushPlan && (
+        <div className="push-confirm-bar">
+          <div className="push-confirm-text">
+            {pendingPushPlan.items.map((item) => (
+              <div key={item.repoId}>
+                <strong>{item.repoName}</strong>: push up to{' '}
+                <span className="sha-pill">{item.targetCommit.shortSha}</span> (
+                {item.includedCount}{' '}
+                {item.includedCount === 1 ? 'commit' : 'commits'}
+                {item.extraAncestors.length > 0
+                  ? `, including ${item.extraAncestors.length} earlier unpushed`
+                  : ''}
+                )
+              </div>
+            ))}
+          </div>
+          <div className="push-confirm-actions">
+            <button
+              className="mini-btn"
+              disabled={isPushing}
+              onClick={() => setPendingPushPlan(null)}
+            >
+              Cancel
+            </button>
+            <button
+              className="btn-push"
+              disabled={isPushing}
+              onClick={() =>
+                void executePushPlan(
+                  pendingPushPlan.items,
+                  pendingPushPlan.clearCheckedOnSuccess
+                )
+              }
+            >
+              <Upload size={11} />
+              {isPushing ? 'Pushing...' : 'Confirm Push'}
             </button>
           </div>
         </div>
@@ -477,7 +808,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                           ? 'var(--accent)'
                           : 'var(--text-muted)'
                       }}
-                      title="Select commit to cherry-pick onto current working branch"
+                      title="Select commit to push or cherry-pick"
                     >
                       {isChecked ? (
                         <CheckSquare size={14} />
@@ -499,7 +830,21 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                     <span>{c.author}</span>
                     <span>• {formatRelativeTime(c.timestamp)}</span>
                     {c.unpushed && (
-                      <span className="tag-pill unpushed">UNPUSHED</span>
+                      <>
+                        <span className="tag-pill unpushed">UNPUSHED</span>
+                        <button
+                          className="commit-push-btn"
+                          disabled={isPushing || isCherryPicking}
+                          title={`Push up to ${c.shortSha} (${c.repoName})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const plan = buildPushPlan([c], sourceCommits, repos);
+                            requestPushPlan(plan, false);
+                          }}
+                        >
+                          <Upload size={10} /> Push
+                        </button>
+                      </>
                     )}
                     {isNewSinceBaseline && (
                       <span className="tag-pill baseline">NEW</span>

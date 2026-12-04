@@ -33,6 +33,8 @@ import {
   CommitFileChange,
   CommitInfo,
   IgnoreTarget,
+  PushResultItem,
+  PushTarget,
   RepoBatchResultItem,
   RepoSummary,
   SyncStrategy
@@ -1200,6 +1202,58 @@ export const App: React.FC = () => {
     }
   };
 
+  const handlePushCommits = async (
+    targets: PushTarget[]
+  ): Promise<PushResultItem[]> => {
+    if (targets.length === 0) return [];
+    try {
+      const results = await window.gitViewer.pushCommits(targets);
+      const succeeded = results.filter((r) => r.ok);
+      const failed = results.filter((r) => !r.ok);
+
+      if (results.length === 1) {
+        const single = results[0];
+        if (single.ok) {
+          showToast('success', `${single.repoName}: ${single.summary}`);
+        } else {
+          showToast(
+            'error',
+            `${single.repoName} push failed: ${single.error || 'Unknown error'}`
+          );
+        }
+      } else if (failed.length === 0) {
+        showToast(
+          'success',
+          `Pushed ${succeeded.length}/${results.length} repositories.`
+        );
+      } else if (succeeded.length === 0) {
+        showToast(
+          'error',
+          `Push failed for ${failed.length} repositories: ${failed[0]?.error || 'Unknown error'}`
+        );
+      } else {
+        showToast(
+          'error',
+          `Pushed ${succeeded.length}/${results.length} repos (${failed.length} failed: ${failed[0]?.error || 'Unknown error'})`
+        );
+      }
+
+      await refreshWorkspace(rootPath, true);
+      return results;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Push failed';
+      showToast('error', message);
+      return targets.map((t) => ({
+        repoId: t.repoId,
+        repoName: t.repoName,
+        repoPath: t.repoPath,
+        ok: false,
+        summary: '',
+        error: message
+      }));
+    }
+  };
+
   const handleCopyCommitPlan = (repoScope?: RepoSummary) => {
     const scope = repoScope
       ? [repoScope]
@@ -1473,10 +1527,10 @@ export const App: React.FC = () => {
               className="btn"
               onClick={() => setUpdateModalOpen(true)}
               disabled={repos.length === 0}
-              title="Sync Repos: Fetch & Pull latest code across repositories (Ctrl+T)"
+              title="Pull Repos: run git fetch --prune and git pull across repositories (Ctrl+T)"
             >
               <Download size={13} />
-              Sync Repos
+              Pull Repos
             </button>
 
             <button
@@ -1937,6 +1991,7 @@ export const App: React.FC = () => {
                 });
               }}
               onCherryPickCommits={handleCherryPickCommits}
+              onPushCommits={handlePushCommits}
               onGetFileFromRef={handleGetFileFromRef}
               onCompareWithA={(repoPath, filePath, ref) => {
                 const repo = repos.find((r) => r.path === repoPath);

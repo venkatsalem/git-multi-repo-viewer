@@ -13,6 +13,8 @@ import {
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
+  PushResultItem,
+  PushTarget,
   RepoBatchResultItem,
   RepoBatchTarget,
   RepoRefs,
@@ -72,6 +74,7 @@ export interface GitViewerApi {
     repoPath: string,
     action: 'fetch' | 'pull' | 'push'
   ) => Promise<GitRemoteActionResult>;
+  pushCommits: (targets: PushTarget[]) => Promise<PushResultItem[]>;
   fetchAllRepos: (repos: RepoBatchTarget[]) => Promise<RepoBatchResultItem[]>;
   syncRepositories: (
     repos: RepoBatchTarget[],
@@ -168,6 +171,7 @@ const api: GitViewerApi = {
     ipcRenderer.invoke('git:getSkipWorktreeFiles', repoPath),
   remoteAction: (repoPath, action) =>
     ipcRenderer.invoke('git:remoteAction', repoPath, action),
+  pushCommits: (targets) => ipcRenderer.invoke('git:pushCommits', targets),
   fetchAllRepos: (repos) => ipcRenderer.invoke('git:fetchAllRepos', repos),
   syncRepositories: (repos, options) =>
     ipcRenderer.invoke('git:syncRepositories', repos, options),

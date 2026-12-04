@@ -116,6 +116,23 @@ export interface GitRemoteActionResult {
   error?: string;
 }
 
+export interface PushTarget {
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  /** Optional commit SHA to push up to. Omit (or pass HEAD) for a standard branch push. */
+  commitSha?: string;
+}
+
+export interface PushResultItem {
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  ok: boolean;
+  summary: string;
+  error?: string;
+}
+
 export type SyncStrategy = 'merge' | 'rebase' | 'ff-only';
 
 export interface SyncRepoOptions {
