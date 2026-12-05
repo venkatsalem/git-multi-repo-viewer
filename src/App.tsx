@@ -65,6 +65,7 @@ import {
   loadFontPreferences,
   saveAndApplyFontPreferences
 } from './utils/fontPreferences';
+import { pathsEqual, shortcutLabel } from './utils/platform';
 
 type SidebarTab = 'changes' | 'files' | 'commits' | 'branch-compare';
 
@@ -274,6 +275,19 @@ export const App: React.FC = () => {
     null
   );
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [gitError, setGitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.gitViewer.checkGit().then((res) => {
+      if (!cancelled && !res.ok) {
+        setGitError(res.error ?? 'Git executable not found.');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showToast = useCallback((kind: 'success' | 'error', message: string) => {
     setToast({ kind, message });
@@ -353,7 +367,7 @@ export const App: React.FC = () => {
     setRecentRoots((prev) => {
       const next = [
         pathToSave,
-        ...prev.filter((p) => p.toLowerCase() !== pathToSave.toLowerCase())
+        ...prev.filter((p) => !pathsEqual(p, pathToSave))
       ].slice(0, 10);
       localStorage.setItem('gmrv.recentRoots', JSON.stringify(next));
       return next;
@@ -362,8 +376,7 @@ export const App: React.FC = () => {
 
   const removeRecentRoot = useCallback((pathToRemove: string) => {
     if (
-      localStorage.getItem('gmrv.rootPath')?.toLowerCase() ===
-      pathToRemove.toLowerCase()
+      pathsEqual(localStorage.getItem('gmrv.rootPath') ?? '', pathToRemove)
     ) {
       localStorage.removeItem('gmrv.rootPath');
     }
@@ -406,7 +419,7 @@ export const App: React.FC = () => {
     const unsubProgress = window.gitViewer.onScanProgress((payload) => {
       if (
         !streamProgressRef.current ||
-        payload.rootPath.toLowerCase() !== rootPathRef.current.toLowerCase()
+        !pathsEqual(payload.rootPath, rootPathRef.current)
       ) {
         return;
       }
@@ -1393,6 +1406,12 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      {gitError && (
+        <div className="git-missing-banner" role="alert">
+          <strong>Git is not available.</strong> {gitError} Restart GitSangam
+          after installing Git.
+        </div>
+      )}
       <div className="top-bar">
         <div className="top-bar-left">
           <div className="toolbar-group">
@@ -1451,8 +1470,7 @@ export const App: React.FC = () => {
                       </div>
                       <div className="workspace-dropdown-recent">
                         {recentRoots.map((recent) => {
-                          const isCurrent =
-                            recent.toLowerCase() === rootPath.toLowerCase();
+                          const isCurrent = pathsEqual(recent, rootPath);
                           return (
                             <div
                               key={recent}
@@ -1527,7 +1545,7 @@ export const App: React.FC = () => {
               className="btn"
               onClick={() => setUpdateModalOpen(true)}
               disabled={repos.length === 0}
-              title="Pull Repos: run git fetch --prune and git pull across repositories (Ctrl+T)"
+              title={`Pull Repos: run git fetch --prune and git pull across repositories (${shortcutLabel('T')})`}
             >
               <Download size={13} />
               Pull Repos

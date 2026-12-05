@@ -40,6 +40,7 @@ import {
   TreeOrListRenderer,
   ViewMode
 } from './TreeOrListRenderer';
+import { revealInFileManagerLabel, shortcutLabel } from '../utils/platform';
 
 type ChangeFilter = 'all' | 'staged' | 'unstaged' | 'held';
 type DiffPreset = 'head-staged' | 'staged-working' | 'head-working';
@@ -1546,7 +1547,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
               void window.gitViewer.showInExplorer(target, true);
             }}
           >
-            <FolderOpen size={14} /> Show in Explorer
+            <FolderOpen size={14} /> {revealInFileManagerLabel}
           </button>
 
           <button
@@ -1686,7 +1687,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
               void window.gitViewer.showInExplorer(target, false);
             }}
           >
-            <FolderOpen size={14} /> Show in Explorer
+            <FolderOpen size={14} /> {revealInFileManagerLabel}
           </button>
 
           <button
@@ -2134,7 +2135,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                     color: 'var(--text-secondary)'
                   }}
                 >
-                  Press Ctrl+Enter to commit
+                  Press {shortcutLabel('Enter')} to commit
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button

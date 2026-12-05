@@ -182,6 +182,12 @@ export interface BranchCompareResult {
   changedFiles: CommitFileChange[];
 }
 
+export interface GitAvailability {
+  ok: boolean;
+  version?: string;
+  error?: string;
+}
+
 export interface RepoRefs {
   branches: string[];
   tags: string[];

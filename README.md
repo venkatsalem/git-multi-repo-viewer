@@ -28,12 +28,36 @@ For hot-reload development:
 npm run dev
 ```
 
-To package a standalone Windows executable and create Desktop / Start Menu shortcuts:
+## Requirements
+
+- **Git** must be installed and on your `PATH` (Git 2.25 or newer).
+  - Windows: [Git for Windows](https://git-scm.com/download/win).
+  - macOS: run `xcode-select --install`, or `brew install git`. GitSangam also finds Homebrew/MacPorts git when launched from Finder or the Dock.
+- Node.js 20+ to build from source.
+
+## Package
+
+`npm run package` builds an app for the OS you are running on (`release/GitSangam-<platform>-<arch>/`). You can also target a platform explicitly:
 
 ```bash
-npm run package
+npm run package:win    # release/GitSangam-win32-x64/GitSangam.exe
+npm run package:mac    # release/GitSangam-darwin-<arch>/GitSangam.app (build on a Mac)
+npm run package -- --arch=arm64   # override the CPU architecture
+```
+
+### Windows
+
+Create Desktop / Start Menu shortcuts after packaging:
+
+```bash
 npm run shortcut
 ```
+
+### macOS
+
+Drag `GitSangam.app` into `/Applications`. The app is unsigned by default, so the first launch needs right-click → **Open**. To sign and notarize, set `MACOS_SIGN_IDENTITY` (and `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` for notarization) before running `npm run package:mac`.
+
+You can open a workspace directly by passing a folder (`GitSangam <folder>`), or on macOS by dropping a folder onto the Dock icon.
 
 ## License
 

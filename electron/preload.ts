@@ -10,6 +10,7 @@ import {
   DiffContentResult,
   FileContentResult,
   FileEntry,
+  GitAvailability,
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
@@ -24,6 +25,9 @@ import {
 } from '../shared/types';
 
 export interface GitViewerApi {
+  /** Node's process.platform: 'win32' | 'darwin' | 'linux' | ... */
+  platform: NodeJS.Platform;
+  checkGit: () => Promise<GitAvailability>;
   pickFolder: () => Promise<string | null>;
   openRootInNewWindow: (rootPath: string) => Promise<void>;
   getInitialRoot: () => Promise<{ rootPath: string; isExplicit: boolean }>;
@@ -131,6 +135,8 @@ export interface GitViewerApi {
 }
 
 const api: GitViewerApi = {
+  platform: process.platform,
+  checkGit: () => ipcRenderer.invoke('git:checkAvailable'),
   pickFolder: () => ipcRenderer.invoke('workspace:pickFolder'),
   openRootInNewWindow: (rootPath) =>
     ipcRenderer.invoke('workspace:openRootInNewWindow', rootPath),

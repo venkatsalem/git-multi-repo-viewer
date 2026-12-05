@@ -26,6 +26,7 @@ import {
   TreeOrListRenderer,
   ViewMode
 } from './TreeOrListRenderer';
+import { revealInFileManagerLabel } from '../utils/platform';
 
 interface FileExplorerSidebarProps {
   repos: RepoSummary[];
@@ -567,7 +568,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               void window.gitViewer.showInExplorer(target, true);
             }}
           >
-            <FolderOpen size={14} /> Show in Explorer
+            <FolderOpen size={14} /> {revealInFileManagerLabel}
           </button>
 
           <button
@@ -677,7 +678,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               void window.gitViewer.showInExplorer(target, false);
             }}
           >
-            <FolderOpen size={14} /> Show in Explorer
+            <FolderOpen size={14} /> {revealInFileManagerLabel}
           </button>
 
           <button

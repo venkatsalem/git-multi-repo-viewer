@@ -7,10 +7,70 @@ import {
   screen,
   shell
 } from 'electron';
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import net from 'net';
 import path from 'path';
+
+/**
+ * Apps launched from Finder/Dock (macOS) or a desktop launcher (Linux) do not
+ * inherit the login shell's PATH, so Homebrew/MacPorts git would be invisible.
+ * Merge in the login-shell PATH plus the usual install locations.
+ */
+function ensureUnixPath(): void {
+  if (process.platform === 'win32') return;
+  const parts = new Set((process.env.PATH ?? '').split(path.delimiter).filter(Boolean));
+  try {
+    const shell = process.env.SHELL || '/bin/zsh';
+    const out = execFileSync(shell, ['-ilc', 'printf "__PATH__%s__PATH__" "$PATH"'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const match = out.match(/__PATH__(.*)__PATH__/);
+    if (match) {
+      for (const p of match[1].split(path.delimiter)) if (p) parts.add(p);
+    }
+  } catch {
+    // fall back to well-known locations below
+  }
+  for (const p of [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/opt/local/bin',
+    '/usr/bin',
+    '/bin'
+  ]) {
+    parts.add(p);
+  }
+  process.env.PATH = [...parts].join(path.delimiter);
+}
+
+ensureUnixPath();
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Finds a workspace folder passed on the command line. Chromium/macOS flags
+ * (e.g. -psn_..., --inspect) are skipped, as is the app path in dev runs
+ * ("electron . <folder>").
+ */
+function findRootArg(argv: string[], cwd: string): string | null {
+  const positional = argv.filter((a) => !a.startsWith('-'));
+  const candidates = positional.slice(app.isPackaged ? 1 : 2);
+  for (const arg of candidates) {
+    if (!arg || arg === '.') continue;
+    const resolved = path.resolve(cwd, arg);
+    if (isDirectory(resolved)) return resolved;
+  }
+  return null;
+}
 
 function isLocalPortOpen(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -27,6 +87,7 @@ function isLocalPortOpen(port: number): Promise<boolean> {
   });
 }
 import {
+  checkGitAvailable,
   checkoutBranchAcrossRepos,
   checkoutBranchInRepo,
   checkoutFileFromRef,
@@ -200,7 +261,8 @@ function createWindow(initialRoot?: string): void {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
     }
   });
 
@@ -267,7 +329,63 @@ function createWindow(initialRoot?: string): void {
 
 app.setAppUserModelId('com.venkat.gitsangam');
 
+// One process owns all windows, so they never race on window/workspace state
+// files. A second launch opens its folder argument (or focuses) in this one.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
+
+let appReady = false;
+const pendingOpenRoots: string[] = [];
+
+app.on('second-instance', (_event, argv, workingDirectory) => {
+  if (!appReady) return;
+  const root = findRootArg(argv, workingDirectory);
+  if (root) {
+    createWindow(root);
+    return;
+  }
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  } else {
+    createWindow();
+  }
+});
+
+// macOS: a folder dropped on the Dock icon or opened via "Open With".
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  const dir = isDirectory(filePath) ? filePath : path.dirname(filePath);
+  if (appReady) {
+    createWindow(dir);
+  } else {
+    pendingOpenRoots.push(dir);
+  }
+});
+
+// Keep every window on the app's own page: links open in the system browser,
+// and the renderer can never navigate to or spawn arbitrary content.
+app.on('web-contents-created', (_event, contents) => {
+  const openExternally = (url: string) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+  };
+  contents.setWindowOpenHandler(({ url }) => {
+    openExternally(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event, url) => {
+    if (url === contents.getURL()) return;
+    event.preventDefault();
+    openExternally(url);
+  });
+});
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+
   ipcMain.handle('workspace:pickFolder', async (e) => {
     const parentWin = BrowserWindow.fromWebContents(e.sender) ?? undefined;
     const res = parentWin
@@ -297,20 +415,18 @@ app.whenReady().then(() => {
     if (explicit) {
       return { rootPath: explicit, isExplicit: true };
     }
-    const cliArg = app.isPackaged ? process.argv[1] : process.argv[2];
-    if (cliArg && cliArg !== '.' && fs.existsSync(cliArg)) {
+    const cliArg = findRootArg(process.argv, process.cwd());
+    if (cliArg) {
       return { rootPath: cliArg, isExplicit: true };
     }
     const lastRoot = loadLastWorkspaceRoot();
     if (lastRoot) {
       return { rootPath: lastRoot, isExplicit: true };
     }
-    const suggested = 'd:\\Venkat\\Apps';
-    if (fs.existsSync(suggested)) {
-      return { rootPath: suggested, isExplicit: false };
-    }
-    return { rootPath: process.cwd(), isExplicit: false };
+    return { rootPath: app.getPath('home'), isExplicit: false };
   });
+
+  ipcMain.handle('git:checkAvailable', async () => checkGitAvailable());
 
   ipcMain.handle('workspace:scan', async (e, rootPath: string) => {
     saveLastWorkspaceRoot(rootPath);
@@ -595,11 +711,15 @@ app.whenReady().then(() => {
         windowsHide: false
       });
       child.on('error', () => {
-        const fallback = spawn(
-          'cmd.exe',
-          ['/c', 'start', '""', 'cmd.exe', '/K', `cd /d "${resolvedDir}"`],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
+        // Windows Terminal not installed: open a classic console. Passing the
+        // folder as cwd avoids cmd.exe quoting problems with spaces/quotes.
+        const fallback = spawn('cmd.exe', ['/c', 'start', 'cmd.exe', '/K'], {
+          cwd: resolvedDir,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        fallback.on('error', () => undefined);
         fallback.unref();
       });
       child.unref();
@@ -608,6 +728,7 @@ app.whenReady().then(() => {
         detached: true,
         stdio: 'ignore'
       });
+      child.on('error', () => undefined);
       child.unref();
     } else {
       const child = spawn('x-terminal-emulator', [], {
@@ -615,6 +736,7 @@ app.whenReady().then(() => {
         detached: true,
         stdio: 'ignore'
       });
+      child.on('error', () => undefined);
       child.unref();
     }
   });
@@ -628,7 +750,12 @@ app.whenReady().then(() => {
     }
   });
 
-  createWindow();
+  appReady = true;
+  if (pendingOpenRoots.length > 0) {
+    for (const root of pendingOpenRoots.splice(0)) createWindow(root);
+  } else {
+    createWindow();
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import {
   BranchCompareResult,
@@ -16,6 +17,7 @@ import {
   FileContentResult,
   FileEntry,
   FileStatusCode,
+  GitAvailability,
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
@@ -55,6 +57,11 @@ const SKIP_DIRS = new Set([
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const GIT_MAX_BUFFER = 25 * 1024 * 1024;
+const GIT_LOCAL_TIMEOUT_MS = 2 * 60 * 1000;
+const GIT_NETWORK_TIMEOUT_MS = 5 * 60 * 1000;
+const SCAN_CONCURRENCY = 8;
+// Windows caps a whole command line at ~32K chars; keep path lists well below.
+const MAX_PATH_ARGS_CHARS = 24000;
 
 function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
@@ -68,31 +75,162 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return false;
 }
 
-async function runGit(repoPath: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync(
-    'git',
-    ['-c', 'core.quotepath=false', ...args],
-    {
-      cwd: repoPath,
-      maxBuffer: GIT_MAX_BUFFER,
-      windowsHide: true
-    }
-  );
-  return stdout;
+/** Decodes file bytes for display, recognising UTF-16 BOMs (common on Windows). */
+function decodeTextBuffer(buf: Buffer): { text: string; isBinary: boolean } {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return { text: buf.subarray(2).toString('utf16le'), isBinary: false };
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const body = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1)));
+    return { text: body.swap16().toString('utf16le'), isBinary: false };
+  }
+  if (isBinaryBuffer(buf)) return { text: '', isBinary: true };
+  return { text: buf.toString('utf8'), isBinary: false };
+}
+
+/**
+ * Environment for every git child process:
+ * - LC_ALL=C keeps parsed output (ahead/behind, "gone", error text) in English.
+ * - GIT_TERMINAL_PROMPT=0 makes git fail fast instead of waiting for a
+ *   credential prompt that a GUI app can never answer.
+ * Built lazily so PATH fixes applied at startup are picked up.
+ */
+function gitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    LC_ALL: 'C',
+    LANGUAGE: '',
+    GIT_TERMINAL_PROMPT: '0'
+  };
+}
+
+interface GitRunOptions {
+  timeout?: number;
+  input?: string;
+}
+
+function describeGitError(err: unknown, args: string[], timeout: number): Error {
+  const e = err as NodeJS.ErrnoException & { killed?: boolean };
+  if (e?.code === 'ENOENT') {
+    return new Error(
+      'Git executable not found. Install Git and make sure it is on your PATH.'
+    );
+  }
+  if (e?.killed) {
+    return new Error(
+      `git ${args[0] ?? ''} timed out after ${Math.round(timeout / 1000)}s.`
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+async function execGit<T extends string | Buffer>(
+  repoPath: string,
+  args: string[],
+  encoding: T extends Buffer ? 'buffer' : 'utf8',
+  opts: GitRunOptions = {}
+): Promise<{ stdout: T; stderr: string }> {
+  const timeout = opts.timeout ?? GIT_LOCAL_TIMEOUT_MS;
+  const promise = execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
+    cwd: repoPath,
+    encoding: encoding as BufferEncoding,
+    maxBuffer: GIT_MAX_BUFFER,
+    windowsHide: true,
+    timeout,
+    env: gitEnv()
+  });
+  const stdin = promise.child.stdin;
+  if (stdin) {
+    stdin.on('error', () => undefined);
+    stdin.end(opts.input);
+  }
+  try {
+    const { stdout, stderr } = await promise;
+    return { stdout: stdout as unknown as T, stderr: String(stderr ?? '') };
+  } catch (err) {
+    throw describeGitError(err, args, timeout);
+  }
+}
+
+async function runGitFull(
+  repoPath: string,
+  args: string[],
+  opts: GitRunOptions = {}
+): Promise<{ stdout: string; stderr: string }> {
+  return execGit<string>(repoPath, args, 'utf8', opts);
+}
+
+async function runGit(
+  repoPath: string,
+  args: string[],
+  opts: GitRunOptions = {}
+): Promise<string> {
+  return (await runGitFull(repoPath, args, opts)).stdout;
 }
 
 async function runGitBuffer(repoPath: string, args: string[]): Promise<Buffer> {
-  const { stdout } = await execFileAsync(
-    'git',
-    ['-c', 'core.quotepath=false', ...args],
-    {
-      cwd: repoPath,
-      encoding: 'buffer',
-      maxBuffer: GIT_MAX_BUFFER,
-      windowsHide: true
+  return (await execGit<Buffer>(repoPath, args, 'buffer')).stdout;
+}
+
+/** Splits a path list so each git invocation stays under the OS command-line limit. */
+function chunkPaths(paths: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let size = 0;
+  for (const p of paths) {
+    const cost = p.length + 3; // quotes + separator
+    if (current.length > 0 && size + cost > MAX_PATH_ARGS_CHARS) {
+      chunks.push(current);
+      current = [];
+      size = 0;
     }
-  );
-  return stdout as unknown as Buffer;
+    current.push(p);
+    size += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function totalPathChars(paths: string[]): number {
+  return paths.reduce((sum, p) => sum + p.length + 3, 0);
+}
+
+/** Runs `git <args> -- <paths>` in batches small enough for the OS command line. */
+async function runGitForPaths(
+  repoPath: string,
+  args: string[],
+  paths: string[]
+): Promise<void> {
+  for (const chunk of chunkPaths(paths)) {
+    await runGit(repoPath, [...args, '--', ...chunk]);
+  }
+}
+
+/**
+ * Rejects refs that git would parse as an option (e.g. "--output=x") or that
+ * contain control characters.
+ */
+function assertSafeRef(ref: string | undefined, label = 'ref'): string {
+  const clean = (ref ?? '').trim();
+  // eslint-disable-next-line no-control-regex
+  if (!clean || clean.startsWith('-') || /[\x00-\x1f\x7f]/.test(clean)) {
+    throw new Error(`Invalid ${label}: "${ref ?? ''}"`);
+  }
+  return clean;
+}
+
+export async function checkGitAvailable(): Promise<GitAvailability> {
+  try {
+    const out = await runGit(os.homedir(), ['--version'], { timeout: 15000 });
+    return { ok: true, version: out.trim() };
+  } catch (err) {
+    let message = err instanceof Error ? err.message : String(err);
+    if (process.platform === 'darwin' && /xcrun|developer path/i.test(message)) {
+      message =
+        'Git is not installed. Run "xcode-select --install" in Terminal, or install Git with Homebrew ("brew install git").';
+    }
+    return { ok: false, error: message };
+  }
 }
 
 export async function discoverGitRepos(
@@ -331,13 +469,13 @@ export async function scanWorkspace(
     onProgress(snapshot, repoPaths.length);
   };
 
-  await Promise.all(
-    repoPaths.map(async (rp) => {
-      const summary = await getRepoSummary(rootPath, rp);
-      completed.push(summary);
-      emitProgress(false);
-    })
-  );
+  // Bounded concurrency: spawning one git per repo at once is slow on Windows
+  // and can exhaust the open-file limit on macOS for large workspaces.
+  await mapWithConcurrency(repoPaths, SCAN_CONCURRENCY, async (rp) => {
+    const summary = await getRepoSummary(rootPath, rp);
+    completed.push(summary);
+    emitProgress(false);
+  });
 
   sortRepos(completed);
 
@@ -375,8 +513,10 @@ export async function getRepoCommits(
     if (ref === '--all') {
       args.push('--all');
     } else if (ref) {
-      args.push(ref);
+      args.push(assertSafeRef(ref, 'branch ref'));
     }
+    // Stop option parsing so a ref can never be mistaken for a path.
+    args.push('--');
     logOut = await runGit(repo.path, args);
   } catch {
     return [];
@@ -445,6 +585,7 @@ export async function getCommitFiles(
   repoPath: string,
   sha: string
 ): Promise<CommitFileChange[]> {
+  sha = assertSafeRef(sha, 'commit');
   const [nameStatusRaw, numstatRaw] = await Promise.all([
     runGit(repoPath, [
       'diff-tree',
@@ -607,8 +748,8 @@ async function readCompareSource(
           isBinary: true
         };
       }
-      const buf = await fs.readFile(absPath);
-      if (isBinaryBuffer(buf)) {
+      const decoded = decodeTextBuffer(await fs.readFile(absPath));
+      if (decoded.isBinary) {
         return {
           content: '[Binary file]',
           label: `Working Tree (${source.filePath})`,
@@ -617,7 +758,7 @@ async function readCompareSource(
         };
       }
       return {
-        content: buf.toString('utf8'),
+        content: decoded.text,
         label: `Working Tree (${source.filePath})`,
         filePath: source.filePath,
         isBinary: false
@@ -638,7 +779,9 @@ async function readCompareSource(
         'show',
         `:${source.filePath}`
       ]);
-      if (buf.length > MAX_FILE_BYTES || isBinaryBuffer(buf)) {
+      const decoded =
+        buf.length > MAX_FILE_BYTES ? null : decodeTextBuffer(buf);
+      if (!decoded || decoded.isBinary) {
         return {
           content: '[Binary or oversized file]',
           label: `Staged (${source.filePath})`,
@@ -647,7 +790,7 @@ async function readCompareSource(
         };
       }
       return {
-        content: buf.toString('utf8'),
+        content: decoded.text,
         label: `Staged (${source.filePath})`,
         filePath: source.filePath,
         isBinary: false
@@ -666,9 +809,10 @@ async function readCompareSource(
   try {
     const buf = await runGitBuffer(source.repoPath, [
       'show',
-      `${source.ref}:${source.filePath}`
+      `${assertSafeRef(source.ref)}:${source.filePath}`
     ]);
-    if (buf.length > MAX_FILE_BYTES || isBinaryBuffer(buf)) {
+    const decoded = buf.length > MAX_FILE_BYTES ? null : decodeTextBuffer(buf);
+    if (!decoded || decoded.isBinary) {
       return {
         content: '[Binary or oversized file]',
         label: `${source.ref} (${source.filePath})`,
@@ -677,7 +821,7 @@ async function readCompareSource(
       };
     }
     return {
-      content: buf.toString('utf8'),
+      content: decoded.text,
       label: `${source.ref} (${source.filePath})`,
       filePath: source.filePath,
       isBinary: false
@@ -744,19 +888,20 @@ export async function stageFiles(
   paths: string[]
 ): Promise<void> {
   if (paths.length === 0) return;
-  await runGit(repoPath, ['add', '-A', '--', ...paths]);
+  await runGitForPaths(repoPath, ['add', '-A'], paths);
 }
 
 export async function unstageFiles(
   repoPath: string,
   paths: string[]
 ): Promise<void> {
-  if (paths.length === 0) return;
-  try {
-    await runGit(repoPath, ['reset', 'HEAD', '--', ...paths]);
-  } catch {
-    // Repo with no commits yet: fall back to git rm --cached
-    await runGit(repoPath, ['rm', '--cached', '-r', '--', ...paths]);
+  for (const chunk of chunkPaths(paths)) {
+    try {
+      await runGit(repoPath, ['reset', 'HEAD', '--', ...chunk]);
+    } catch {
+      // Repo with no commits yet: fall back to git rm --cached
+      await runGit(repoPath, ['rm', '--cached', '-r', '--', ...chunk]);
+    }
   }
 }
 
@@ -765,19 +910,22 @@ export async function discardFiles(
   paths: string[],
   untrackedPaths: string[]
 ): Promise<void> {
-  if (paths.length > 0) {
-    await runGit(repoPath, [
-      'checkout',
-      'HEAD',
-      '--',
-      ...paths
-    ]).catch(async () => {
-      // Handle staged-only new files in repos without HEAD or newly added
-      await runGit(repoPath, ['restore', '--staged', '--worktree', '--', ...paths]);
-    });
+  for (const chunk of chunkPaths(paths)) {
+    await runGit(repoPath, ['checkout', 'HEAD', '--', ...chunk]).catch(
+      async () => {
+        // Handle staged-only new files in repos without HEAD or newly added
+        await runGit(repoPath, [
+          'restore',
+          '--staged',
+          '--worktree',
+          '--',
+          ...chunk
+        ]);
+      }
+    );
   }
   if (untrackedPaths.length > 0) {
-    await runGit(repoPath, ['clean', '-fd', '--', ...untrackedPaths]);
+    await runGitForPaths(repoPath, ['clean', '-fd'], untrackedPaths);
   }
 }
 
@@ -820,14 +968,29 @@ export async function commitAcrossRepos(
           createNew: true
         });
       }
-      await runGit(target.repoPath, ['add', '-A', '--', ...target.paths]);
-      await runGit(target.repoPath, [
-        'commit',
-        '-m',
-        trimmed,
-        '--',
-        ...target.paths
-      ]);
+      await runGitForPaths(target.repoPath, ['add', '-A'], target.paths);
+      if (totalPathChars(target.paths) > MAX_PATH_ARGS_CHARS) {
+        // A commit cannot be split into batches: feed the paths on stdin.
+        await runGit(
+          target.repoPath,
+          [
+            'commit',
+            '-m',
+            trimmed,
+            '--pathspec-from-file=-',
+            '--pathspec-file-nul'
+          ],
+          { input: target.paths.join('\0') }
+        );
+      } else {
+        await runGit(target.repoPath, [
+          'commit',
+          '-m',
+          trimmed,
+          '--',
+          ...target.paths
+        ]);
+      }
       const sha = (await runGit(target.repoPath, ['rev-parse', '--short', 'HEAD'])).trim();
       const branch = (
         await runGit(target.repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -963,7 +1126,7 @@ export async function ignorePatternInRepo(
   }
 
   if (untrackPaths.length > 0) {
-    await runGit(repoPath, ['rm', '--cached', '-r', '--', ...untrackPaths]).catch(
+    await runGitForPaths(repoPath, ['rm', '--cached', '-r'], untrackPaths).catch(
       () => undefined
     );
   }
@@ -981,12 +1144,11 @@ export async function setSkipWorktree(
   skip: boolean
 ): Promise<void> {
   if (paths.length === 0) return;
-  await runGit(repoPath, [
-    'update-index',
-    skip ? '--skip-worktree' : '--no-skip-worktree',
-    '--',
-    ...paths
-  ]);
+  await runGitForPaths(
+    repoPath,
+    ['update-index', skip ? '--skip-worktree' : '--no-skip-worktree'],
+    paths
+  );
 }
 
 export async function getSkipWorktreeFiles(repoPath: string): Promise<string[]> {
@@ -1011,16 +1173,10 @@ export async function runGitRemoteAction(
         ? ['pull', '--no-edit']
         : ['push'];
   try {
-    const { stdout, stderr } = await execFileAsync(
-      'git',
-      ['-c', 'core.quotepath=false', ...args],
-      {
-        cwd: repoPath,
-        maxBuffer: GIT_MAX_BUFFER,
-        windowsHide: true
-      }
-    );
-    const combined = `${stdout ?? ''}\n${stderr ?? ''}`.trim();
+    const { stdout, stderr } = await runGitFull(repoPath, args, {
+      timeout: GIT_NETWORK_TIMEOUT_MS
+    });
+    const combined = `${stdout}\n${stderr}`.trim();
     return {
       ok: true,
       output: combined || `git ${action} completed.`
@@ -1105,15 +1261,9 @@ export async function pushCommits(
       ).trim();
 
       if (!target.commitSha || target.commitSha === headSha) {
-        await execFileAsync(
-          'git',
-          ['-c', 'core.quotepath=false', 'push'],
-          {
-            cwd: target.repoPath,
-            maxBuffer: GIT_MAX_BUFFER,
-            windowsHide: true
-          }
-        );
+        await runGit(target.repoPath, ['push'], {
+          timeout: GIT_NETWORK_TIMEOUT_MS
+        });
         return {
           repoId: target.repoId,
           repoName: target.repoName,
@@ -1123,11 +1273,12 @@ export async function pushCommits(
         };
       }
 
+      const commitSha = assertSafeRef(target.commitSha, 'commit');
       try {
         await runGit(target.repoPath, [
           'merge-base',
           '--is-ancestor',
-          target.commitSha,
+          commitSha,
           'HEAD'
         ]);
       } catch {
@@ -1145,21 +1296,9 @@ export async function pushCommits(
         target.repoPath
       );
 
-      await execFileAsync(
-        'git',
-        [
-          '-c',
-          'core.quotepath=false',
-          'push',
-          remote,
-          `${target.commitSha}:${mergeRef}`
-        ],
-        {
-          cwd: target.repoPath,
-          maxBuffer: GIT_MAX_BUFFER,
-          windowsHide: true
-        }
-      );
+      await runGit(target.repoPath, ['push', remote, `${commitSha}:${mergeRef}`], {
+        timeout: GIT_NETWORK_TIMEOUT_MS
+      });
 
       return {
         repoId: target.repoId,
@@ -1200,21 +1339,11 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function runGitWithPromptDisabled(
+async function runGitNetwork(
   repoPath: string,
   args: string[]
 ): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync(
-    'git',
-    ['-c', 'core.quotepath=false', ...args],
-    {
-      cwd: repoPath,
-      maxBuffer: GIT_MAX_BUFFER,
-      windowsHide: true,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    }
-  );
-  return { stdout: stdout ?? '', stderr: stderr ?? '' };
+  return runGitFull(repoPath, args, { timeout: GIT_NETWORK_TIMEOUT_MS });
 }
 
 export async function fetchAllRepos(
@@ -1232,7 +1361,7 @@ export async function fetchAllRepos(
           summary: 'No git remotes configured'
         };
       }
-      const { stdout, stderr } = await runGitWithPromptDisabled(repo.path, [
+      const { stdout, stderr } = await runGitNetwork(repo.path, [
         'fetch',
         '--all',
         '--prune'
@@ -1289,7 +1418,7 @@ export async function syncRepositories(
         };
       }
 
-      await runGitWithPromptDisabled(repo.path, ['fetch', '--prune']);
+      await runGitNetwork(repo.path, ['fetch', '--prune']);
       const behindCount = Number(
         (
           await runGit(repo.path, ['rev-list', '--count', 'HEAD..@{u}'])
@@ -1318,7 +1447,7 @@ export async function syncRepositories(
         pullArgs.push('--autostash');
       }
 
-      await runGitWithPromptDisabled(repo.path, pullArgs);
+      await runGitNetwork(repo.path, pullArgs);
       return {
         repoId: repo.id,
         repoName: repo.name,
@@ -1446,6 +1575,7 @@ export async function checkoutBranchInRepo(
   if (!clean) {
     throw new Error('Branch name cannot be empty.');
   }
+  assertSafeRef(clean, 'branch name');
 
   if (options?.createNew) {
     await runSwitchOrCheckout(
@@ -1501,6 +1631,7 @@ export async function checkoutBranchAcrossRepos(
   if (!clean) {
     throw new Error('Target branch cannot be empty.');
   }
+  assertSafeRef(clean, 'branch name');
 
   return mapWithConcurrency(repos, 6, async (repo) => {
     try {
@@ -1615,6 +1746,7 @@ export async function deleteLocalBranch(
 ): Promise<void> {
   const clean = branchName.trim();
   if (!clean) throw new Error('Branch name cannot be empty.');
+  assertSafeRef(clean, 'branch name');
   await runGit(repoPath, ['branch', force ? '-D' : '-d', clean]);
 }
 
@@ -1628,8 +1760,8 @@ export async function cherryPickCommits(
   }
   const args = ['cherry-pick'];
   if (noCommit) args.push('-n');
-  args.push(...shas);
   try {
+    args.push(...shas.map((sha) => assertSafeRef(sha, 'commit')));
     await runGit(repoPath, args);
     return {
       ok: true,
@@ -1651,7 +1783,7 @@ export async function checkoutFileFromRef(
   ref: string,
   filePath: string
 ): Promise<void> {
-  await runGit(repoPath, ['checkout', ref, '--', filePath]);
+  await runGit(repoPath, ['checkout', assertSafeRef(ref), '--', filePath]);
 }
 
 export async function checkoutFilesFromRef(
@@ -1660,7 +1792,7 @@ export async function checkoutFilesFromRef(
   filePaths: string[]
 ): Promise<void> {
   if (filePaths.length === 0) return;
-  await runGit(repoPath, ['checkout', ref, '--', ...filePaths]);
+  await runGitForPaths(repoPath, ['checkout', assertSafeRef(ref)], filePaths);
 }
 
 export async function compareBranches(
@@ -1673,7 +1805,9 @@ export async function compareBranches(
   if (!cleanTarget) {
     throw new Error('Target branch cannot be empty.');
   }
+  assertSafeRef(cleanTarget, 'target branch');
   const cleanBase = baseBranch?.trim();
+  if (cleanBase) assertSafeRef(cleanBase, 'base branch');
   const baseRef = cleanBase || 'HEAD';
 
   // Commits reachable from targetBranch that are not on baseRef
