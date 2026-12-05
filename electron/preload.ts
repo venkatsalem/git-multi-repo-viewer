@@ -9,17 +9,22 @@ import {
   CompareSource,
   DiffContentResult,
   FileContentResult,
+  FileChangedBroadcast,
   FileEntry,
+  FileStatResult,
   GitAvailability,
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
+  MessageBoxRequest,
   PushResultItem,
   PushTarget,
   RepoBatchResultItem,
   RepoBatchTarget,
   RepoRefs,
   RepoSummary,
+  SaveFileRequest,
+  SaveFileResult,
   SyncRepoOptions,
   WorkspaceScanResult
 } from '../shared/types';
@@ -132,6 +137,18 @@ export interface GitViewerApi {
   setThemeSource: (source: 'system' | 'light' | 'dark') => Promise<void>;
   showInExplorer: (targetPath: string, isFile?: boolean) => Promise<void>;
   openTerminal: (targetPath: string) => Promise<void>;
+  saveFile: (req: SaveFileRequest) => Promise<SaveFileResult>;
+  statFile: (repoPath: string, filePath: string) => Promise<FileStatResult>;
+  openFileExternal: (
+    repoPath: string,
+    filePath: string
+  ) => Promise<{ ok: boolean; error?: string; revealed?: boolean }>;
+  /** Native message box, modal to this window. Resolves to the button index. */
+  showMessage: (req: MessageBoxRequest) => Promise<number>;
+  setEditorDirty: (state: { dirty: boolean; label?: string }) => void;
+  onFileChanged: (callback: (payload: FileChangedBroadcast) => void) => () => void;
+  /** Main asks the window to save (close/quit prompt). Handler resolves true on success. */
+  onSaveRequest: (handler: () => Promise<boolean>) => () => void;
 }
 
 const api: GitViewerApi = {
@@ -229,7 +246,36 @@ const api: GitViewerApi = {
   showInExplorer: (targetPath, isFile) =>
     ipcRenderer.invoke('shell:showInExplorer', targetPath, isFile),
   openTerminal: (targetPath) =>
-    ipcRenderer.invoke('shell:openTerminal', targetPath)
+    ipcRenderer.invoke('shell:openTerminal', targetPath),
+  saveFile: (req) => ipcRenderer.invoke('file:save', req),
+  statFile: (repoPath, filePath) => ipcRenderer.invoke('file:stat', repoPath, filePath),
+  openFileExternal: (repoPath, filePath) =>
+    ipcRenderer.invoke('shell:openFileExternal', repoPath, filePath),
+  showMessage: (req) => ipcRenderer.invoke('dialog:showMessage', req),
+  setEditorDirty: (state) => ipcRenderer.send('editor:dirtyState', state),
+  onFileChanged: (callback) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: FileChangedBroadcast) =>
+      callback(payload);
+    ipcRenderer.on('file:changed', handler);
+    return () => {
+      ipcRenderer.removeListener('file:changed', handler);
+    };
+  },
+  onSaveRequest: (saveHandler) => {
+    const handler = (_e: Electron.IpcRendererEvent, id: number) => {
+      ipcRenderer.send('editor:saveAck', id);
+      void Promise.resolve()
+        .then(saveHandler)
+        .then(
+          (ok) => ipcRenderer.send('editor:saveResult', { id, ok: ok === true }),
+          () => ipcRenderer.send('editor:saveResult', { id, ok: false })
+        );
+    };
+    ipcRenderer.on('editor:saveRequest', handler);
+    return () => {
+      ipcRenderer.removeListener('editor:saveRequest', handler);
+    };
+  }
 };
 
 contextBridge.exposeInMainWorld('gitViewer', api);

@@ -44,7 +44,9 @@ import { CommitExplorerSidebar } from './components/CommitExplorerSidebar';
 import { BranchCompareSidebar } from './components/BranchCompareSidebar';
 import type {
   ActiveViewerState,
-  CompareSlot
+  CompareSlot,
+  DirtyInfo,
+  EditorController
 } from './components/DiffPane';
 
 const DiffPane = lazy(() =>
@@ -65,7 +67,7 @@ import {
   loadFontPreferences,
   saveAndApplyFontPreferences
 } from './utils/fontPreferences';
-import { pathsEqual, shortcutLabel } from './utils/platform';
+import { isMac, pathsEqual, shortcutLabel } from './utils/platform';
 
 type SidebarTab = 'changes' | 'files' | 'commits' | 'branch-compare';
 
@@ -74,6 +76,49 @@ const AUTO_SCAN_INTERVAL_MS = 15_000;
 interface ToastState {
   kind: 'success' | 'error';
   message: string;
+}
+
+function slotsEqual(a: CompareSlot, b: CompareSlot): boolean {
+  return (
+    a.repoPath === b.repoPath &&
+    a.filePath === b.filePath &&
+    a.refMode === b.refMode &&
+    (a.refMode !== 'custom' || a.customRef === b.customRef)
+  );
+}
+
+/** True when two viewer states would show the same content. */
+function isSameView(a: ActiveViewerState | null, b: ActiveViewerState | null): boolean {
+  if (!a || !b || a.mode !== b.mode) return a === b;
+  switch (a.mode) {
+    case 'working-diff': {
+      const o = b as typeof a;
+      return (
+        a.repo.path === o.repo.path &&
+        a.filePath === o.filePath &&
+        a.oldPath === o.oldPath &&
+        a.preset === o.preset
+      );
+    }
+    case 'file-view': {
+      const o = b as typeof a;
+      return a.repo.path === o.repo.path && a.filePath === o.filePath;
+    }
+    case 'commit-diff': {
+      const o = b as typeof a;
+      return (
+        a.repoPath === o.repoPath &&
+        a.sha === o.sha &&
+        a.parentSha === o.parentSha &&
+        a.filePath === o.filePath &&
+        a.oldPath === o.oldPath
+      );
+    }
+    case 'custom-compare': {
+      const o = b as typeof a;
+      return slotsEqual(a.left, o.left) && slotsEqual(a.right, o.right);
+    }
+  }
 }
 
 export const App: React.FC = () => {
@@ -176,6 +221,8 @@ export const App: React.FC = () => {
     return legacy ? [legacy] : [];
   });
   const [repos, setRepos] = useState<RepoSummary[]>([]);
+  const reposRef = useRef<RepoSummary[]>([]);
+  reposRef.current = repos;
   const [isScanning, setIsScanning] = useState(false);
   const [isFetchingAll, setIsFetchingAll] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -267,6 +314,13 @@ export const App: React.FC = () => {
   );
 
   const [viewerState, setViewerState] = useState<ActiveViewerState | null>(null);
+  const viewerStateRef = useRef<ActiveViewerState | null>(null);
+  viewerStateRef.current = viewerState;
+  /** The DiffPane's editable buffer (one per window). */
+  const editorCtl = useRef<EditorController | null>(null);
+  const [dirtyInfo, setDirtyInfo] = useState<DirtyInfo | null>(null);
+  const promptOpenRef = useRef(false);
+  const rescanQueuedRef = useRef<{ root: string; alsoLoadCommits: boolean } | null>(null);
   const [compareLeft, setCompareLeft] = useState<CompareSlot | null>(null);
   const [compareRight, setCompareRight] = useState<CompareSlot | null>(null);
 
@@ -321,10 +375,25 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshWorkspaceRef = useRef<
+    (targetRoot?: string, alsoLoadCommits?: boolean) => Promise<void>
+  >(async () => undefined);
+
   const refreshWorkspace = useCallback(
     async (targetRoot?: string, alsoLoadCommits = true) => {
       const pathToScan = targetRoot ?? rootPath;
-      if (!pathToScan || isScanningRef.current) return;
+      if (!pathToScan) return;
+      if (isScanningRef.current) {
+        // Not dropped: run once more when the current scan finishes, so the
+        // result of a save or git operation always shows up.
+        const prev = rescanQueuedRef.current;
+        rescanQueuedRef.current = {
+          root: pathToScan,
+          alsoLoadCommits:
+            alsoLoadCommits || Boolean(prev && pathsEqual(prev.root, pathToScan) && prev.alsoLoadCommits)
+        };
+        return;
+      }
       isScanningRef.current = true;
       setIsScanning(true);
       try {
@@ -358,9 +427,83 @@ export const App: React.FC = () => {
         streamProgressRef.current = false;
         lastScanFinishedAtRef.current = Date.now();
         setIsScanning(false);
+        const queued = rescanQueuedRef.current;
+        rescanQueuedRef.current = null;
+        if (queued && pathsEqual(queued.root, rootPathRef.current)) {
+          setTimeout(() => {
+            void refreshWorkspaceRef.current(queued.root, queued.alsoLoadCommits);
+          }, 0);
+        }
+        editorCtl.current?.checkDisk();
       }
     },
     [rootPath, loadCommitsForRepos, showToast]
+  );
+  refreshWorkspaceRef.current = refreshWorkspace;
+
+  /**
+   * Save / Don't Save / Cancel when the open file has unsaved edits. Resolves
+   * true when the caller may go on (saved, discarded, or nothing to lose).
+   * With repoPaths, only edits to a file in one of those repos count.
+   */
+  const confirmDiscardIfDirty = useCallback(
+    async (opts?: { repoPaths?: string[]; action?: string }): Promise<boolean> => {
+      const ctl = editorCtl.current;
+      if (!ctl || !ctl.isDirty()) return true;
+      const target = ctl.describe();
+      if (
+        opts?.repoPaths &&
+        target &&
+        !opts.repoPaths.some((p) => pathsEqual(p, target.repoPath))
+      ) {
+        return true;
+      }
+      if (promptOpenRef.current) return false;
+      promptOpenRef.current = true;
+      try {
+        const answer = await window.gitViewer.showMessage({
+          type: 'warning',
+          message: `Save changes to ${target?.filePath ?? 'the open file'}?`,
+          detail: opts?.action
+            ? `${opts.action} Your unsaved edits will be lost if you don't save them.`
+            : "Your unsaved edits will be lost if you don't save them.",
+          buttons: ['Save', "Don't Save", 'Cancel'],
+          defaultId: 0,
+          cancelId: 2
+        });
+        if (answer === 0) return await ctl.save();
+        if (answer === 1) {
+          ctl.revert();
+          return true;
+        }
+        return false;
+      } finally {
+        promptOpenRef.current = false;
+      }
+    },
+    []
+  );
+
+  /** Every navigation of the viewer goes through here (guards unsaved edits). */
+  const navigateViewer = useCallback(
+    async (next: ActiveViewerState | null, before?: () => void): Promise<boolean> => {
+      const sameView = isSameView(viewerStateRef.current, next);
+      if (sameView && editorCtl.current?.isDirty()) return false;
+      if (!sameView && !(await confirmDiscardIfDirty())) return false;
+      before?.();
+      setViewerState(next);
+      return true;
+    },
+    [confirmDiscardIfDirty]
+  );
+
+  const guardRepoMutation = useCallback(
+    (repoPaths: string[]) =>
+      confirmDiscardIfDirty({
+        repoPaths,
+        action: 'This operation changes files in the working tree.'
+      }),
+    [confirmDiscardIfDirty]
   );
 
   const recordRecentRoot = useCallback((pathToSave: string) => {
@@ -391,13 +534,19 @@ export const App: React.FC = () => {
     async (targetRoot: string) => {
       const clean = targetRoot.trim();
       if (!clean) return;
+      if (
+        !(await confirmDiscardIfDirty({
+          action: 'Switching the workspace closes the open file.'
+        }))
+      ) {
+        return;
+      }
       localStorage.setItem('gmrv.rootPath', clean);
       if (rootPathRef.current && rootPathRef.current !== clean) {
         setRepos([]);
       }
       setRootPath(clean);
       recordRecentRoot(clean);
-      document.title = `GitSangam — ${clean}`;
       setSelectedCommit(null);
       setSelectedCommitFile(null);
       setViewerState(null);
@@ -411,8 +560,82 @@ export const App: React.FC = () => {
         activeTab === 'commits' || baselineTimestamp !== null
       );
     },
-    [recordRecentRoot, refreshWorkspace, activeTab, baselineTimestamp]
+    [recordRecentRoot, refreshWorkspace, activeTab, baselineTimestamp, confirmDiscardIfDirty]
   );
+
+  // Window title (with an unsaved-edits marker) and the main-process dirty flag
+  // that drives the close / quit prompts.
+  useEffect(() => {
+    document.title = rootPath
+      ? `${dirtyInfo ? '● ' : ''}GitSangam — ${rootPath}`
+      : `${dirtyInfo ? '● ' : ''}GitSangam`;
+  }, [rootPath, dirtyInfo]);
+
+  useEffect(() => {
+    window.gitViewer.setEditorDirty({
+      dirty: Boolean(dirtyInfo),
+      label: dirtyInfo?.filePath
+    });
+  }, [dirtyInfo]);
+
+  // Reload / unload while dirty: veto here, main asks (will-prevent-unload).
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (editorCtl.current?.isDirty()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  // Ctrl+S / Cmd+S anywhere in the window saves the open file.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return;
+      const ctl = editorCtl.current;
+      if (!ctl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void ctl.save();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  // Close / quit prompt chose "Save".
+  useEffect(
+    () =>
+      window.gitViewer.onSaveRequest(async () => {
+        const ctl = editorCtl.current;
+        if (!ctl || !ctl.isDirty()) return true;
+        return ctl.save();
+      }),
+    []
+  );
+
+  // Another window saved a file: refresh git status if it is in this workspace.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = window.gitViewer.onFileChanged((payload) => {
+      const abs = payload.absPath.replace(/\\/g, '/');
+      const inWorkspace = reposRef.current.some((r) => {
+        const base = r.path.replace(/\\/g, '/').replace(/\/+$/, '');
+        return pathsEqual(abs.slice(0, base.length + 1), `${base}/`);
+      });
+      if (!inWorkspace) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void refreshWorkspaceRef.current(rootPathRef.current, false);
+      }, 500);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, []);
 
   // Subscribe to progressive repo scan updates & preload Monaco DiffPane after first paint
   useEffect(() => {
@@ -617,7 +840,15 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleClearBaseline = () => {
+  const handleClearBaseline = async () => {
+    const vs = viewerStateRef.current;
+    if (
+      vs?.mode === 'working-diff' &&
+      vs.preset === 'baseline-working' &&
+      !(await confirmDiscardIfDirty())
+    ) {
+      return;
+    }
     setBaselineMap({});
     setBaselineTimestamp(null);
   };
@@ -647,18 +878,21 @@ export const App: React.FC = () => {
         repos.length > 0
       ) {
         e.preventDefault();
-        setUpdateModalOpen(true);
+        void confirmDiscardIfDirty().then((ok) => {
+          if (ok) setUpdateModalOpen(true);
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rootPath, repos.length]);
+  }, [rootPath, repos.length, confirmDiscardIfDirty]);
 
   const handleCheckoutSingleBranch = async (
     repo: RepoSummary,
     targetBranch: string,
     options?: { createNew?: boolean; isRemote?: boolean }
   ): Promise<boolean> => {
+    if (!(await guardRepoMutation([repo.path]))) return false;
     try {
       const res = await window.gitViewer.checkoutBranch(
         repo.path,
@@ -677,11 +911,24 @@ export const App: React.FC = () => {
     }
   };
 
+
+  const cancelledResults = (targetRepos: RepoSummary[]): RepoBatchResultItem[] =>
+    targetRepos.map((r) => ({
+      repoId: r.id,
+      repoName: r.name,
+      repoPath: r.path,
+      status: 'skipped',
+      summary: 'Cancelled: unsaved edits in the open file'
+    }));
+
   const handleBatchCheckoutBranches = async (
     targetRepos: RepoSummary[],
     targetBranch: string,
     createIfMissing: boolean
   ): Promise<RepoBatchResultItem[]> => {
+    if (!(await guardRepoMutation(targetRepos.map((r) => r.path)))) {
+      return cancelledResults(targetRepos);
+    }
     const results = await window.gitViewer.checkoutBranchAcrossRepos(
       targetRepos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
       targetBranch,
@@ -718,6 +965,7 @@ export const App: React.FC = () => {
     shas: string[],
     noCommit: boolean
   ) => {
+    if (!(await guardRepoMutation([repoPath]))) return;
     const res = await window.gitViewer.cherryPickCommits(
       repoPath,
       shas,
@@ -739,6 +987,7 @@ export const App: React.FC = () => {
     ref: string,
     filePath: string
   ) => {
+    if (!(await guardRepoMutation([repoPath]))) return;
     try {
       await window.gitViewer.checkoutFileFromRef(repoPath, ref, filePath);
       showToast('success', `Applied ${filePath} from ${ref} to working tree`);
@@ -757,6 +1006,7 @@ export const App: React.FC = () => {
     filePaths: string[]
   ) => {
     if (filePaths.length === 0) return;
+    if (!(await guardRepoMutation([repoPath]))) return;
     try {
       await window.gitViewer.checkoutFilesFromRef(repoPath, ref, filePaths);
       showToast(
@@ -816,6 +1066,9 @@ export const App: React.FC = () => {
     targetRepos: RepoSummary[],
     options: { strategy: SyncStrategy; autoStash: boolean }
   ): Promise<RepoBatchResultItem[]> => {
+    if (!(await guardRepoMutation(targetRepos.map((r) => r.path)))) {
+      return cancelledResults(targetRepos);
+    }
     const results = await window.gitViewer.syncRepositories(
       targetRepos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
       options
@@ -949,6 +1202,7 @@ export const App: React.FC = () => {
   ): Promise<boolean> => {
     const grouped = getCheckedByRepo();
     if (grouped.length === 0) return false;
+    if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return false;
     setIsCommitting(true);
     try {
       const results = await window.gitViewer.commitAcrossRepos(
@@ -977,6 +1231,7 @@ export const App: React.FC = () => {
 
   const handleStageChecked = async () => {
     const grouped = getCheckedByRepo();
+    if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
     for (const g of grouped) {
       await window.gitViewer.stageFiles(g.repo.path, g.paths);
     }
@@ -1005,6 +1260,7 @@ export const App: React.FC = () => {
 
   const handleUnstageChecked = async () => {
     const grouped = getCheckedByRepo();
+    if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
     for (const g of grouped) {
       await window.gitViewer.unstageFiles(g.repo.path, g.paths);
       switchOpenStagedViewerToWorking(g.repo.path, g.paths);
@@ -1014,6 +1270,7 @@ export const App: React.FC = () => {
 
   const handleDiscardChecked = async () => {
     const grouped = getCheckedByRepo();
+    if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
     try {
       for (const g of grouped) {
         await window.gitViewer.discardFiles(
@@ -1044,6 +1301,7 @@ export const App: React.FC = () => {
       )
       .map((r) => ({ repoPath: r.path, repoName: r.name }));
     if (targets.length === 0) return false;
+    if (!(await guardRepoMutation(targets.map((t) => t.repoPath)))) return false;
     setIsCommitting(true);
     try {
       const results = await window.gitViewer.commitStagedAcrossRepos(
@@ -1067,6 +1325,7 @@ export const App: React.FC = () => {
   };
 
   const handleStageAllRepo = async (repo: RepoSummary) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       await window.gitViewer.stageAll(repo.path);
       showToast('success', `Staged all changes in ${repo.name}`);
@@ -1080,6 +1339,7 @@ export const App: React.FC = () => {
   };
 
   const handleUnstageAllRepo = async (repo: RepoSummary) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       await window.gitViewer.unstageAll(repo.path);
       switchOpenStagedViewerToWorking(repo.path);
@@ -1095,12 +1355,14 @@ export const App: React.FC = () => {
 
   const handleStageManyFiles = async (repo: RepoSummary, paths: string[]) => {
     if (paths.length === 0) return;
+    if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.stageFiles(repo.path, paths);
     await refreshWorkspace(rootPath, false);
   };
 
   const handleUnstageManyFiles = async (repo: RepoSummary, paths: string[]) => {
     if (paths.length === 0) return;
+    if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.unstageFiles(repo.path, paths);
     switchOpenStagedViewerToWorking(repo.path, paths);
     await refreshWorkspace(rootPath, false);
@@ -1113,6 +1375,7 @@ export const App: React.FC = () => {
     untrackPaths?: string[],
     heldKeyToClear?: string
   ) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       const res = await window.gitViewer.ignorePattern(
         repo.path,
@@ -1149,6 +1412,7 @@ export const App: React.FC = () => {
     skip: boolean,
     heldKeyToClear?: string
   ) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       await window.gitViewer.setSkipWorktree(repo.path, paths, skip);
       if (heldKeyToClear) {
@@ -1175,6 +1439,7 @@ export const App: React.FC = () => {
   };
 
   const handleRestoreSkipWorktreeRepo = async (repo: RepoSummary) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       const files = await window.gitViewer.getSkipWorktreeFiles(repo.path);
       if (files.length === 0) {
@@ -1199,6 +1464,7 @@ export const App: React.FC = () => {
     repo: RepoSummary,
     action: 'fetch' | 'pull' | 'push'
   ) => {
+    if (action === 'pull' && !(await guardRepoMutation([repo.path]))) return;
     try {
       const res = await window.gitViewer.remoteAction(repo.path, action);
       if (res.ok) {
@@ -1313,27 +1579,31 @@ export const App: React.FC = () => {
   };
 
   const handleStageFile = async (repo: RepoSummary, file: ChangedFile) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.stageFiles(repo.path, [file.path]);
     await refreshWorkspace(rootPath, false);
   };
 
   const handleUnstageFile = async (repo: RepoSummary, file: ChangedFile) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.unstageFiles(repo.path, [file.path]);
     switchOpenStagedViewerToWorking(repo.path, [file.path]);
     await refreshWorkspace(rootPath, false);
   };
 
   const handleDiscardFile = async (repo: RepoSummary, file: ChangedFile) => {
+    if (!(await guardRepoMutation([repo.path]))) return;
     try {
       await window.gitViewer.discardFiles(
         repo.path,
         file.untracked ? [] : [file.path],
         file.untracked ? [file.path] : []
       );
+      const vs = viewerStateRef.current;
       if (
-        viewerState?.mode === 'working-diff' &&
-        viewerState.repo.id === repo.id &&
-        viewerState.filePath === file.path
+        (vs?.mode === 'working-diff' || vs?.mode === 'file-view') &&
+        vs.repo.id === repo.id &&
+        vs.filePath === file.path
       ) {
         setViewerState(null);
       }
@@ -1363,13 +1633,13 @@ export const App: React.FC = () => {
 
     const nextLeft = side === 'A' ? slot : fallbackSlot;
     const nextRight = side === 'B' ? slot : fallbackSlot;
-    setCompareLeft(nextLeft);
-    setCompareRight(nextRight);
-    setViewerState({
-      mode: 'custom-compare',
-      left: nextLeft,
-      right: nextRight
-    });
+    void navigateViewer(
+      { mode: 'custom-compare', left: nextLeft, right: nextRight },
+      () => {
+        setCompareLeft(nextLeft);
+        setCompareRight(nextRight);
+      }
+    );
   };
 
   const openCompareSetup = (seed?: CompareSetupSeed) => {
@@ -1543,7 +1813,11 @@ export const App: React.FC = () => {
 
             <button
               className="btn"
-              onClick={() => setUpdateModalOpen(true)}
+              onClick={() =>
+                void confirmDiscardIfDirty().then((ok) => {
+                  if (ok) setUpdateModalOpen(true);
+                })
+              }
               disabled={repos.length === 0}
               title={`Pull Repos: run git fetch --prune and git pull across repositories (${shortcutLabel('T')})`}
             >
@@ -1553,7 +1827,11 @@ export const App: React.FC = () => {
 
             <button
               className="btn"
-              onClick={() => setBatchBranchModalOpen(true)}
+              onClick={() =>
+                void confirmDiscardIfDirty().then((ok) => {
+                  if (ok) setBatchBranchModalOpen(true);
+                })
+              }
               disabled={repos.length === 0}
               title="Switch branches across multiple repositories"
             >
@@ -1567,7 +1845,7 @@ export const App: React.FC = () => {
                 Baseline active
                 <span
                   title="Clear baseline"
-                  onClick={handleClearBaseline}
+                  onClick={() => void handleClearBaseline()}
                   style={{
                     cursor: 'pointer',
                     marginLeft: 2,
@@ -1863,7 +2141,7 @@ export const App: React.FC = () => {
               onToggleHold={toggleHold}
               onToggleHoldMany={toggleHoldMany}
               onSelectChange={(repo, file: ChangedFile, preferredPreset) => {
-                setViewerState({
+                void navigateViewer({
                   mode: 'working-diff',
                   repo,
                   filePath: file.path,
@@ -1929,10 +2207,10 @@ export const App: React.FC = () => {
               onChangeViewMode={setViewMode}
               selectedFileKey={selectedFileKey}
               onSelectFile={(repo, filePath) =>
-                setViewerState({ mode: 'file-view', repo, filePath })
+                void navigateViewer({ mode: 'file-view', repo, filePath })
               }
               onCompareVsHead={(repo, filePath) =>
-                setViewerState({
+                void navigateViewer({
                   mode: 'working-diff',
                   repo,
                   filePath,
@@ -1996,17 +2274,19 @@ export const App: React.FC = () => {
               }}
               selectedCommitFile={selectedCommitFile}
               onSelectCommitFile={(c, file: CommitFileChange) => {
-                setSelectedCommitFile(file.path);
-                setViewerState({
-                  mode: 'commit-diff',
-                  repoName: c.repoName,
-                  repoPath: c.repoPath,
-                  sha: c.sha,
-                  parentSha: c.parentShas[0],
-                  subject: c.subject,
-                  filePath: file.path,
-                  oldPath: file.oldPath
-                });
+                void navigateViewer(
+                  {
+                    mode: 'commit-diff',
+                    repoName: c.repoName,
+                    repoPath: c.repoPath,
+                    sha: c.sha,
+                    parentSha: c.parentShas[0],
+                    subject: c.subject,
+                    filePath: file.path,
+                    oldPath: file.oldPath
+                  },
+                  () => setSelectedCommitFile(file.path)
+                );
               }}
               onCherryPickCommits={handleCherryPickCommits}
               onPushCommits={handlePushCommits}
@@ -2044,7 +2324,6 @@ export const App: React.FC = () => {
               onChangeViewMode={setViewMode}
               selectedCompareFile={selectedBranchCompareFile}
               onSelectCompareFile={(repo, targetBranch, file, baseBranch) => {
-                setSelectedBranchCompareFile(file.path);
                 const left: CompareSlot = {
                   repoPath: repo.path,
                   repoName: repo.name,
@@ -2059,9 +2338,11 @@ export const App: React.FC = () => {
                   refMode: 'custom',
                   customRef: targetBranch
                 };
-                setCompareLeft(left);
-                setCompareRight(right);
-                setViewerState({ mode: 'custom-compare', left, right });
+                void navigateViewer({ mode: 'custom-compare', left, right }, () => {
+                  setSelectedBranchCompareFile(file.path);
+                  setCompareLeft(left);
+                  setCompareRight(right);
+                });
               }}
               onCherryPickCommits={handleCherryPickCommits}
               onGetFileFromRef={handleGetFileFromRef}
@@ -2114,12 +2395,20 @@ export const App: React.FC = () => {
             resolvedTheme={resolvedTheme}
             editorFont={fontPreferences.editorFont}
             editorFontSize={fontPreferences.editorFontSize}
-            onChangeViewerState={setViewerState}
+            onChangeViewerState={(next) => void navigateViewer(next)}
             onUpdateCompareSlots={(left, right) => {
-              setCompareLeft(left);
-              setCompareRight(right);
-              setViewerState({ mode: 'custom-compare', left, right });
+              void navigateViewer({ mode: 'custom-compare', left, right }, () => {
+                setCompareLeft(left);
+                setCompareRight(right);
+              });
             }}
+            controllerRef={editorCtl}
+            onDirtyChange={setDirtyInfo}
+            onSaved={(_repoPath, filePath) => {
+              showToast('success', `Saved ${filePath}`);
+              void refreshWorkspace(rootPathRef.current, false);
+            }}
+            onNotify={showToast}
             onOpenCompareSetup={() =>
               openCompareSetup(
                 viewerState?.mode === 'custom-compare'
@@ -2189,13 +2478,14 @@ export const App: React.FC = () => {
             handleOpenBranchCompare(repo, targetBranch, baseBranch)
           }
           onStartFileCompare={(left, right) => {
-            setCompareLeft(left);
-            setCompareRight(right);
-            setViewerState({ mode: 'custom-compare', left, right });
+            void navigateViewer({ mode: 'custom-compare', left, right }, () => {
+              setCompareLeft(left);
+              setCompareRight(right);
+            });
           }}
           onReopenLastCustomCompare={() => {
             if (compareLeft && compareRight) {
-              setViewerState({
+              void navigateViewer({
                 mode: 'custom-compare',
                 left: compareLeft,
                 right: compareRight

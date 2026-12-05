@@ -29,9 +29,18 @@ import {
   RepoRefs,
   RepoSummary,
   SyncRepoOptions,
+  ReadOnlyReason,
+  WorkingFileMeta,
   WorkspaceScanResult
 } from '../shared/types';
 import { detectLanguage } from './language';
+import {
+  RepoFileError,
+  decodeText,
+  detectEol,
+  hashBytes,
+  resolveRepoFile
+} from './textFile';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,25 +100,10 @@ function toPosixPath(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-function isBinaryBuffer(buf: Buffer): boolean {
-  const sampleLen = Math.min(buf.length, 8192);
-  for (let i = 0; i < sampleLen; i++) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
-}
-
-/** Decodes file bytes for display, recognising UTF-16 BOMs (common on Windows). */
+/** Decodes file bytes for display (BOMs, UTF-16, strict UTF-8, CP1252 fallback). */
 function decodeTextBuffer(buf: Buffer): { text: string; isBinary: boolean } {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return { text: buf.subarray(2).toString('utf16le'), isBinary: false };
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    const body = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1)));
-    return { text: body.swap16().toString('utf16le'), isBinary: false };
-  }
-  if (isBinaryBuffer(buf)) return { text: '', isBinary: true };
-  return { text: buf.toString('utf8'), isBinary: false };
+  const decoded = decodeText(buf);
+  return { text: decoded.text, isBinary: decoded.isBinary };
 }
 
 /**
@@ -770,9 +764,114 @@ export async function getRepoRefs(repoPath: string): Promise<RepoRefs> {
   }
 }
 
+interface SourceReadResult {
+  content: string;
+  label: string;
+  filePath: string;
+  isBinary: boolean;
+  /** Working-tree sources only: present when the file can be edited. */
+  meta?: WorkingFileMeta;
+  readOnlyReason?: ReadOnlyReason;
+}
+
+/**
+ * Reads a working-tree file for display and, when it can be edited safely,
+ * returns the metadata needed to save it back byte-exactly. The hash is taken
+ * from the very buffer that was decoded, so a later save detects any change.
+ */
+async function readWorkingSource(
+  repoPath: string,
+  filePath: string
+): Promise<SourceReadResult> {
+  const label = `Working Tree (${filePath})`;
+  const missing = (): SourceReadResult => ({
+    content: '',
+    label: `Working Tree (${filePath} — deleted/missing)`,
+    filePath,
+    isBinary: false,
+    readOnlyReason: 'missing'
+  });
+
+  let absPath: string;
+  let containedReason: ReadOnlyReason | undefined;
+  try {
+    absPath = await resolveRepoFile(repoPath, filePath, { forWrite: true });
+  } catch (err) {
+    const code = err instanceof RepoFileError ? err.code : undefined;
+    if (code === 'outside' || code === 'git-dir') {
+      // Shown read-only, as before; never editable.
+      absPath = path.resolve(repoPath, filePath);
+      containedReason = code === 'outside' ? 'symlink-outside' : 'not-working-tree';
+    } else {
+      return missing();
+    }
+  }
+
+  try {
+    const pre = await fs.stat(absPath);
+    if (!pre.isFile()) return missing();
+    if (pre.size > MAX_FILE_BYTES) {
+      return {
+        content: `[File too large to display (${(pre.size / 1024 / 1024).toFixed(2)} MB)]`,
+        label,
+        filePath,
+        isBinary: true,
+        readOnlyReason: 'too-large'
+      };
+    }
+    const buf = await fs.readFile(absPath);
+    const hash = hashBytes(buf);
+    const stat = await fs.stat(absPath);
+    if (buf.length > MAX_FILE_BYTES) {
+      return {
+        content: `[File too large to display (${(buf.length / 1024 / 1024).toFixed(2)} MB)]`,
+        label,
+        filePath,
+        isBinary: true,
+        readOnlyReason: 'too-large'
+      };
+    }
+    const decoded = decodeText(buf);
+    if (decoded.isBinary) {
+      return {
+        content: '[Binary file]',
+        label,
+        filePath,
+        isBinary: true,
+        readOnlyReason: 'binary'
+      };
+    }
+    const eol = detectEol(decoded.text);
+    const readOnlyReason: ReadOnlyReason | undefined = eol.mixed
+      ? 'mixed-eol'
+      : containedReason;
+    return {
+      content: decoded.text,
+      label,
+      filePath,
+      isBinary: false,
+      readOnlyReason,
+      meta: readOnlyReason
+        ? undefined
+        : {
+            repoPath,
+            filePath,
+            absPath,
+            encoding: decoded.encoding,
+            eol: eol.eol,
+            hash,
+            mtimeMs: stat.mtimeMs,
+            size: stat.size
+          }
+    };
+  } catch {
+    return missing();
+  }
+}
+
 async function readCompareSource(
   source: CompareSource
-): Promise<{ content: string; label: string; filePath: string; isBinary: boolean }> {
+): Promise<SourceReadResult> {
   if (source.kind === 'empty') {
     return {
       content: '',
@@ -783,40 +882,7 @@ async function readCompareSource(
   }
 
   if (source.kind === 'working') {
-    const absPath = path.join(source.repoPath, source.filePath);
-    try {
-      const stat = await fs.stat(absPath);
-      if (stat.size > MAX_FILE_BYTES) {
-        return {
-          content: `[File too large to display (${(stat.size / 1024 / 1024).toFixed(2)} MB)]`,
-          label: `Working Tree (${source.filePath})`,
-          filePath: source.filePath,
-          isBinary: true
-        };
-      }
-      const decoded = decodeTextBuffer(await fs.readFile(absPath));
-      if (decoded.isBinary) {
-        return {
-          content: '[Binary file]',
-          label: `Working Tree (${source.filePath})`,
-          filePath: source.filePath,
-          isBinary: true
-        };
-      }
-      return {
-        content: decoded.text,
-        label: `Working Tree (${source.filePath})`,
-        filePath: source.filePath,
-        isBinary: false
-      };
-    } catch {
-      return {
-        content: '',
-        label: `Working Tree (${source.filePath} — deleted/missing)`,
-        filePath: source.filePath,
-        isBinary: false
-      };
-    }
+    return readWorkingSource(source.repoPath, source.filePath);
   }
 
   if (source.kind === 'staged') {
@@ -898,7 +964,14 @@ export async function getDiffContent(
       leftLabel: l.label,
       rightLabel: r.label,
       language: detectLanguage(refPath),
-      isBinary: l.isBinary || r.isBinary
+      isBinary: l.isBinary || r.isBinary,
+      rightEditable: right.kind === 'working' && !l.isBinary ? r.meta : undefined,
+      rightReadOnlyReason:
+        right.kind !== 'working'
+          ? 'not-working-tree'
+          : l.isBinary && !r.readOnlyReason
+            ? 'binary'
+            : r.readOnlyReason
     };
   } catch (err) {
     return {
@@ -925,7 +998,9 @@ export async function readFileContent(
   return {
     content: res.content,
     language: detectLanguage(filePath),
-    isBinary: res.isBinary
+    isBinary: res.isBinary,
+    editable: res.meta,
+    readOnlyReason: res.readOnlyReason
   };
 }
 

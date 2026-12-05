@@ -7,18 +7,25 @@ import {
   ArrowLeftRight,
   ArrowUp,
   Columns2,
+  ExternalLink,
   FileCode2,
   GitCompare,
-  Rows2
+  RotateCcw,
+  Rows2,
+  Save
 } from 'lucide-react';
 import {
   CompareSource,
   DiffContentResult,
   FileContentResult,
   FileEntry,
+  ReadOnlyReason,
   RepoRefs,
-  RepoSummary
+  RepoSummary,
+  TextEncodingKind,
+  WorkingFileMeta
 } from '../../shared/types';
+import { pathsEqual } from '../utils/platform';
 
 export type WorkingDiffPreset =
   | 'head-working'
@@ -63,6 +70,25 @@ export type ActiveViewerState =
       right: CompareSlot;
     };
 
+/** What App needs from the (single) editable buffer of this window. */
+export interface EditorController {
+  isDirty(): boolean;
+  describe(): { repoPath: string; filePath: string } | null;
+  /** Resolves true when the buffer is clean afterwards (saved or nothing to save). */
+  save(): Promise<boolean>;
+  /** Drops unsaved edits (back to the last loaded/saved text), in place. */
+  revert(): void;
+  /** Checks the open editable file on disk for external changes. */
+  checkDisk(): void;
+}
+
+export interface DirtyInfo {
+  repoPath: string;
+  filePath: string;
+}
+
+type EditBlockReason = ReadOnlyReason | 'unsupported-text';
+
 interface DiffPaneProps {
   viewerState: ActiveViewerState | null;
   repos: RepoSummary[];
@@ -73,6 +99,145 @@ interface DiffPaneProps {
   onChangeViewerState: (next: ActiveViewerState) => void;
   onUpdateCompareSlots: (left: CompareSlot, right: CompareSlot) => void;
   onOpenCompareSetup?: () => void;
+  controllerRef?: React.MutableRefObject<EditorController | null>;
+  onDirtyChange?: (info: DirtyInfo | null) => void;
+  onSaved?: (repoPath: string, filePath: string) => void;
+  onNotify?: (kind: 'success' | 'error', message: string) => void;
+}
+
+type LoadRequest =
+  | { type: 'file'; repoPath: string; filePath: string }
+  | { type: 'diff'; left: CompareSource; right: CompareSource };
+
+type Loaded =
+  | { type: 'file'; res: FileContentResult }
+  | { type: 'diff'; res: DiffContentResult };
+
+interface BufferRef {
+  meta: WorkingFileMeta;
+  /** Text as last loaded or saved: what "revert" goes back to. */
+  baselineText: string;
+  /** File editor, or the modified side of the diff editor. */
+  editor: monaco.editor.IStandaloneCodeEditor;
+  monaco: typeof monaco;
+  cleanVersionId: number;
+  dirty: boolean;
+  saving: boolean;
+  /** Last disk state we reacted to (polling / broadcasts). */
+  seen: { exists: boolean; mtimeMs: number; size: number };
+  dispose: () => void;
+}
+
+const ENCODING_LABELS: Record<TextEncodingKind, string> = {
+  utf8: 'UTF-8',
+  utf8bom: 'UTF-8 BOM',
+  utf16le: 'UTF-16 LE',
+  utf16be: 'UTF-16 BE',
+  windows1252: 'Windows-1252'
+};
+
+const READ_ONLY_LABELS: Record<EditBlockReason, string> = {
+  binary: 'binary file',
+  'too-large': 'file over 2 MB',
+  missing: 'file not found',
+  'mixed-eol': 'mixed line endings',
+  'symlink-outside': 'links outside the repository',
+  'not-working-tree': 'not a working-tree file',
+  'unsupported-text': 'text the editor cannot keep exactly'
+};
+
+const FILE_POLL_MS = 3000;
+
+function buildRequest(
+  viewerState: ActiveViewerState,
+  baselineSha: string | undefined
+): LoadRequest {
+  if (viewerState.mode === 'file-view') {
+    return {
+      type: 'file',
+      repoPath: viewerState.repo.path,
+      filePath: viewerState.filePath
+    };
+  }
+  let left: CompareSource;
+  let right: CompareSource;
+  if (viewerState.mode === 'working-diff') {
+    const rp = viewerState.repo.path;
+    const fp = viewerState.filePath;
+    const oldFp = viewerState.oldPath ?? fp;
+    if (viewerState.preset === 'head-staged') {
+      left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: 'HEAD' };
+      right = { kind: 'staged', repoPath: rp, filePath: fp };
+    } else if (viewerState.preset === 'staged-working') {
+      left = { kind: 'staged', repoPath: rp, filePath: oldFp };
+      right = { kind: 'working', repoPath: rp, filePath: fp };
+    } else if (viewerState.preset === 'baseline-working' && baselineSha) {
+      left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: baselineSha };
+      right = { kind: 'working', repoPath: rp, filePath: fp };
+    } else {
+      left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: 'HEAD' };
+      right = { kind: 'working', repoPath: rp, filePath: fp };
+    }
+  } else if (viewerState.mode === 'commit-diff') {
+    left = viewerState.parentSha
+      ? {
+          kind: 'rev',
+          repoPath: viewerState.repoPath,
+          filePath: viewerState.oldPath ?? viewerState.filePath,
+          ref: viewerState.parentSha
+        }
+      : { kind: 'empty', label: '(initial commit)' };
+    right = {
+      kind: 'rev',
+      repoPath: viewerState.repoPath,
+      filePath: viewerState.filePath,
+      ref: viewerState.sha
+    };
+  } else {
+    left = slotToSource(viewerState.left);
+    right = slotToSource(viewerState.right);
+  }
+  return { type: 'diff', left, right };
+}
+
+async function fetchRequest(req: LoadRequest): Promise<Loaded> {
+  if (req.type === 'file') {
+    return {
+      type: 'file',
+      res: await window.gitViewer.readFile(req.repoPath, req.filePath)
+    };
+  }
+  return { type: 'diff', res: await window.gitViewer.getDiff(req.left, req.right) };
+}
+
+function editableOf(loaded: Loaded): {
+  meta?: WorkingFileMeta;
+  reason?: ReadOnlyReason;
+  text: string;
+} {
+  if (loaded.type === 'file') {
+    return {
+      meta: loaded.res.isBinary ? undefined : loaded.res.editable,
+      reason: loaded.res.readOnlyReason,
+      text: loaded.res.content
+    };
+  }
+  return {
+    meta: loaded.res.isBinary ? undefined : loaded.res.rightEditable,
+    reason: loaded.res.rightReadOnlyReason,
+    text: loaded.res.rightContent
+  };
+}
+
+function workingTargetOf(
+  req: LoadRequest | null
+): { repoPath: string; filePath: string } | null {
+  if (!req) return null;
+  if (req.type === 'file') return { repoPath: req.repoPath, filePath: req.filePath };
+  if (req.right.kind === 'working') {
+    return { repoPath: req.right.repoPath, filePath: req.right.filePath };
+  }
+  return null;
 }
 
 function slotToSource(slot: CompareSlot): CompareSource {
@@ -100,7 +265,11 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   editorFontSize,
   onChangeViewerState,
   onUpdateCompareSlots,
-  onOpenCompareSetup
+  onOpenCompareSetup,
+  controllerRef,
+  onDirtyChange,
+  onSaved,
+  onNotify
 }) => {
   const [sideBySide, setSideBySide] = useState(true);
   const [ignoreTrimWhitespace, setIgnoreTrimWhitespace] = useState(false);
@@ -116,6 +285,32 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  // --- Inline editing state -------------------------------------------------
+  /** Bumped per navigation load; used as the editors' key (fresh mount). */
+  const [loadSeq, setLoadSeq] = useState(0);
+  /** Hard reload of the current view (only ever used while clean). */
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [editMeta, setEditMeta] = useState<WorkingFileMeta | null>(null);
+  const [editBlock, setEditBlock] = useState<EditBlockReason | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [diskBanner, setDiskBanner] = useState<'changed' | 'deleted' | null>(null);
+  const [currentRequest, setCurrentRequest] = useState<LoadRequest | null>(null);
+
+  const bufRef = useRef<BufferRef | null>(null);
+  const navTokenRef = useRef(0);
+  const requestRef = useRef<LoadRequest | null>(null);
+  /** Text + meta of the latest load, picked up by the editor's onMount. */
+  const pendingRef = useRef<{ meta?: WorkingFileMeta; text: string } | null>(null);
+  const checkingRef = useRef(false);
+  const callbacksRef = useRef({ onDirtyChange, onSaved, onNotify });
+  callbacksRef.current = { onDirtyChange, onSaved, onNotify };
+
+  const baselineShaForView =
+    viewerState?.mode === 'working-diff' && viewerState.preset === 'baseline-working'
+      ? baselineMap[viewerState.repo.id]
+      : undefined;
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -130,91 +325,390 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load diff or file content whenever viewerState changes
+  const notify = (kind: 'success' | 'error', message: string) =>
+    callbacksRef.current.onNotify?.(kind, message);
+
+  const ask = (
+    message: string,
+    detail: string,
+    buttons: string[],
+    cancelId: number,
+    defaultId = 0
+  ) =>
+    window.gitViewer.showMessage({
+      type: 'warning',
+      message,
+      detail,
+      buttons,
+      defaultId,
+      cancelId
+    });
+
+  const reportDirty = (b: BufferRef | null, next: boolean) => {
+    setDirty(next);
+    callbacksRef.current.onDirtyChange?.(
+      next && b ? { repoPath: b.meta.repoPath, filePath: b.meta.filePath } : null
+    );
+  };
+
+  const updateDirty = () => {
+    const b = bufRef.current;
+    if (!b) return;
+    const model = b.editor.getModel();
+    if (!model) return;
+    const next = model.getAlternativeVersionId() !== b.cleanVersionId;
+    if (next !== b.dirty) {
+      b.dirty = next;
+      reportDirty(b, next);
+    }
+  };
+
+  const detachBuffer = () => {
+    const b = bufRef.current;
+    bufRef.current = null;
+    if (b) {
+      b.dispose();
+      if (b.dirty) reportDirty(null, false);
+    }
+    setDirty(false);
+    setSaving(false);
+    setDiskBanner(null);
+  };
+
+  const eolOf = (m: typeof monaco, eol: WorkingFileMeta['eol']) =>
+    eol === 'CRLF' ? m.editor.EndOfLineSequence.CRLF : m.editor.EndOfLineSequence.LF;
+
+  /** Hooks an editor up as the window's editable buffer (called from onMount). */
+  const attachBuffer = (
+    ed: monaco.editor.IStandaloneCodeEditor,
+    m: typeof monaco
+  ) => {
+    if (bufRef.current) detachBuffer();
+    const pending = pendingRef.current;
+    const meta = pending?.meta;
+    const model = ed.getModel();
+    if (!pending || !meta || !model) return;
+    model.setEOL(eolOf(m, meta.eol));
+    if (model.getValue() !== pending.text) {
+      // Monaco would not give this text back unchanged (e.g. a leading U+FEFF).
+      setEditMeta(null);
+      setEditBlock('unsupported-text');
+      return;
+    }
+    const sub = ed.onDidChangeModelContent(() => updateDirty());
+    bufRef.current = {
+      meta,
+      baselineText: pending.text,
+      editor: ed,
+      monaco: m,
+      cleanVersionId: model.getAlternativeVersionId(),
+      dirty: false,
+      saving: false,
+      seen: { exists: true, mtimeMs: meta.mtimeMs, size: meta.size },
+      dispose: () => sub.dispose()
+    };
+  };
+
+  /** Replaces the buffer text in place (no remount, view state kept). */
+  const setBufferText = (b: BufferRef, text: string, eol: WorkingFileMeta['eol']) => {
+    const model = b.editor.getModel();
+    if (!model) return false;
+    const view = b.editor.saveViewState();
+    model.setValue(text);
+    model.setEOL(eolOf(b.monaco, eol));
+    if (view) b.editor.restoreViewState(view);
+    b.cleanVersionId = model.getAlternativeVersionId();
+    b.baselineText = text;
+    if (b.dirty) {
+      b.dirty = false;
+      reportDirty(b, false);
+    }
+    return model.getValue() === text;
+  };
+
+  const blockEditing = (reason: EditBlockReason) => {
+    const b = bufRef.current;
+    if (b?.dirty) return;
+    detachBuffer();
+    setEditMeta(null);
+    setEditBlock(reason);
+  };
+
+  /** Applies a fresh read of the current view to the open buffer, in place. */
+  const applyInPlace = (b: BufferRef, loaded: Loaded, meta: WorkingFileMeta, text: string) => {
+    if (loaded.type === 'diff') {
+      const original = diffEditorRef.current?.getOriginalEditor().getModel();
+      if (original && original.getValue() !== loaded.res.leftContent) {
+        original.setValue(loaded.res.leftContent);
+      }
+    }
+    const exact = setBufferText(b, text, meta.eol);
+    b.meta = meta;
+    b.seen = { exists: true, mtimeMs: meta.mtimeMs, size: meta.size };
+    setDiskBanner(null);
+    if (!exact) {
+      blockEditing('unsupported-text');
+      return;
+    }
+    setEditMeta(meta);
+    setEditBlock(null);
+  };
+
+  /**
+   * Re-reads the current view. 'external': something changed on disk (clean ->
+   * reload in place, dirty -> banner). 'reload': the user asked to reload.
+   */
+  const refetchAndApply = async (mode: 'external' | 'reload') => {
+    const req = requestRef.current;
+    const token = navTokenRef.current;
+    if (!req) return;
+    const loaded = await fetchRequest(req);
+    if (token !== navTokenRef.current) return;
+    const b = bufRef.current;
+    if (!b || b.saving) return;
+    const fresh = editableOf(loaded);
+    if (mode === 'external' && fresh.meta && fresh.meta.hash === b.meta.hash) {
+      b.seen = { exists: true, mtimeMs: fresh.meta.mtimeMs, size: fresh.meta.size };
+      if (!b.dirty) {
+        b.meta = { ...b.meta, mtimeMs: fresh.meta.mtimeMs, size: fresh.meta.size };
+      }
+      return;
+    }
+    if (mode === 'external' && b.dirty) {
+      if (fresh.meta) {
+        b.seen = { exists: true, mtimeMs: fresh.meta.mtimeMs, size: fresh.meta.size };
+      }
+      setDiskBanner(fresh.reason === 'missing' ? 'deleted' : 'changed');
+      return;
+    }
+    if (!fresh.meta) {
+      // No longer editable (deleted, binary, too large...): show it fresh.
+      detachBuffer();
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    applyInPlace(b, loaded, fresh.meta, fresh.text);
+  };
+
+  const checkDisk = async () => {
+    const b = bufRef.current;
+    if (!b || b.saving || checkingRef.current) return;
+    checkingRef.current = true;
+    try {
+      const st = await window.gitViewer.statFile(b.meta.repoPath, b.meta.filePath);
+      if (bufRef.current !== b || b.saving) return;
+      if (!st.exists) {
+        if (!b.seen.exists) return;
+        b.seen = { exists: false, mtimeMs: 0, size: 0 };
+        if (b.dirty) {
+          setDiskBanner('deleted');
+        } else {
+          blockEditing('missing');
+        }
+        return;
+      }
+      if (b.seen.exists && st.mtimeMs === b.seen.mtimeMs && st.size === b.seen.size) return;
+      b.seen = { exists: true, mtimeMs: st.mtimeMs ?? 0, size: st.size ?? 0 };
+      await refetchAndApply('external');
+    } catch {
+      // transient; next poll retries
+    } finally {
+      checkingRef.current = false;
+    }
+  };
+
+  const fileLabel = (b: BufferRef) => b.meta.filePath.split(/[\\/]/).pop() || b.meta.filePath;
+
+  const save = async (): Promise<boolean> => {
+    const b = bufRef.current;
+    if (!b) return true;
+    const model = b.editor.getModel();
+    if (!model) return true;
+    if (model.getAlternativeVersionId() === b.cleanVersionId) return true;
+    if (b.saving) return false;
+    b.saving = true;
+    setSaving(true);
+    try {
+      const text = model.getValue();
+      const version = model.getAlternativeVersionId();
+      let force = false;
+      let allowEncodingChange = false;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const res = await window.gitViewer.saveFile({
+          repoPath: b.meta.repoPath,
+          filePath: b.meta.filePath,
+          content: text,
+          encoding: b.meta.encoding,
+          eol: b.meta.eol,
+          expectedHash: b.meta.hash,
+          force,
+          allowEncodingChange
+        });
+        if (bufRef.current !== b) return false;
+        if (res.status === 'saved') {
+          b.meta = res.meta;
+          b.baselineText = text;
+          b.cleanVersionId = version;
+          b.seen = { exists: true, mtimeMs: res.meta.mtimeMs, size: res.meta.size };
+          setEditMeta(res.meta);
+          setDiskBanner(null);
+          updateDirty();
+          callbacksRef.current.onSaved?.(res.meta.repoPath, res.meta.filePath);
+          return !b.dirty;
+        }
+        if (res.status === 'unencodable') {
+          const answer = await ask(
+            `${fileLabel(b)} contains characters that ${ENCODING_LABELS[b.meta.encoding]} cannot store.`,
+            'Save the file as UTF-8 instead?',
+            ['Save as UTF-8', 'Cancel'],
+            1
+          );
+          if (answer !== 0) return false;
+          allowEncodingChange = true;
+          continue;
+        }
+        if (res.status === 'conflict') {
+          if (!res.disk.exists) {
+            notify('error', `${b.meta.filePath}: File no longer exists, so it was not saved.`);
+            setDiskBanner('deleted');
+            return false;
+          }
+          const answer = await ask(
+            `${fileLabel(b)} was changed on disk after you opened it.`,
+            'Reload from Disk discards your edits. Overwrite replaces the file on disk with your version.',
+            ['Reload from Disk', 'Overwrite', 'Cancel'],
+            2,
+            2
+          );
+          if (answer === 0) {
+            b.saving = false;
+            await refetchAndApply('reload');
+            return false;
+          }
+          if (answer !== 1) return false;
+          force = true;
+          continue;
+        }
+        notify('error', `Could not save ${b.meta.filePath}: ${res.message}`);
+        return false;
+      }
+      return false;
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Save failed');
+      return false;
+    } finally {
+      b.saving = false;
+      if (bufRef.current === b || !bufRef.current) setSaving(false);
+    }
+  };
+
+  const revert = () => {
+    const b = bufRef.current;
+    if (!b) return;
+    setBufferText(b, b.baselineText, b.meta.eol);
+    setDiskBanner(null);
+  };
+
+  // The latest closures, for the controller and long-lived listeners.
+  const opsRef = useRef({ save, revert, checkDisk, refetchAndApply });
+  opsRef.current = { save, revert, checkDisk, refetchAndApply };
+
   useEffect(() => {
+    if (!controllerRef) return;
+    const ctl: EditorController = {
+      isDirty: () => {
+        const b = bufRef.current;
+        const model = b?.editor.getModel();
+        return Boolean(b && model && model.getAlternativeVersionId() !== b.cleanVersionId);
+      },
+      describe: () => {
+        const b = bufRef.current;
+        return b ? { repoPath: b.meta.repoPath, filePath: b.meta.filePath } : null;
+      },
+      save: () => opsRef.current.save(),
+      revert: () => opsRef.current.revert(),
+      checkDisk: () => void opsRef.current.checkDisk()
+    };
+    controllerRef.current = ctl;
+    return () => {
+      if (controllerRef.current === ctl) controllerRef.current = null;
+      callbacksRef.current.onDirtyChange?.(null);
+    };
+  }, [controllerRef]);
+
+  // Poll the open editable file: on focus and every few seconds while visible.
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') void opsRef.current.checkDisk();
+    };
+    const timer = setInterval(tick, FILE_POLL_MS);
+    window.addEventListener('focus', tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+
+  // Saves from other windows of this process.
+  useEffect(
+    () =>
+      window.gitViewer.onFileChanged((payload) => {
+        const b = bufRef.current;
+        if (!b || b.saving || !pathsEqual(b.meta.absPath, payload.absPath)) return;
+        if (payload.hash === b.meta.hash) {
+          b.seen = { exists: true, mtimeMs: payload.mtimeMs, size: payload.size };
+          return;
+        }
+        b.seen = { exists: true, mtimeMs: payload.mtimeMs, size: payload.size };
+        void opsRef.current.refetchAndApply('external');
+      }),
+    []
+  );
+
+  // Load diff or file content on navigation (not on unrelated baseline changes).
+  useEffect(() => {
+    const token = ++navTokenRef.current;
+    detachBuffer();
+    pendingRef.current = null;
     if (!viewerState) {
+      requestRef.current = null;
+      setCurrentRequest(null);
       setDiffData(null);
       setFileData(null);
+      setEditMeta(null);
+      setEditBlock(null);
       return;
     }
 
-    let cancelled = false;
     setLoading(true);
+    const req = buildRequest(viewerState, baselineShaForView);
+    requestRef.current = req;
+    setCurrentRequest(req);
 
-    if (viewerState.mode === 'file-view') {
-      void window.gitViewer
-        .readFile(viewerState.repo.path, viewerState.filePath)
-        .then((res) => {
-          if (!cancelled) {
-            setFileData(res);
-            setDiffData(null);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    let left: CompareSource;
-    let right: CompareSource;
-
-    if (viewerState.mode === 'working-diff') {
-      const rp = viewerState.repo.path;
-      const fp = viewerState.filePath;
-      const oldFp = viewerState.oldPath ?? fp;
-      const baselineSha = baselineMap[viewerState.repo.id];
-      if (viewerState.preset === 'head-staged') {
-        left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: 'HEAD' };
-        right = { kind: 'staged', repoPath: rp, filePath: fp };
-      } else if (viewerState.preset === 'staged-working') {
-        left = { kind: 'staged', repoPath: rp, filePath: oldFp };
-        right = { kind: 'working', repoPath: rp, filePath: fp };
-      } else if (viewerState.preset === 'baseline-working' && baselineSha) {
-        left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: baselineSha };
-        right = { kind: 'working', repoPath: rp, filePath: fp };
-      } else {
-        left = { kind: 'rev', repoPath: rp, filePath: oldFp, ref: 'HEAD' };
-        right = { kind: 'working', repoPath: rp, filePath: fp };
-      }
-    } else if (viewerState.mode === 'commit-diff') {
-      left = viewerState.parentSha
-        ? {
-            kind: 'rev',
-            repoPath: viewerState.repoPath,
-            filePath: viewerState.oldPath ?? viewerState.filePath,
-            ref: viewerState.parentSha
-          }
-        : { kind: 'empty', label: '(initial commit)' };
-      right = {
-        kind: 'rev',
-        repoPath: viewerState.repoPath,
-        filePath: viewerState.filePath,
-        ref: viewerState.sha
-      };
-    } else {
-      left = slotToSource(viewerState.left);
-      right = slotToSource(viewerState.right);
-    }
-
-    void window.gitViewer
-      .getDiff(left, right)
-      .then((res) => {
-        if (!cancelled) {
-          setDiffData(res);
+    void fetchRequest(req)
+      .then((loaded) => {
+        if (token !== navTokenRef.current) return;
+        const info = editableOf(loaded);
+        pendingRef.current = { meta: info.meta, text: info.text };
+        setEditMeta(info.meta ?? null);
+        setEditBlock(info.meta ? null : info.reason ?? null);
+        if (loaded.type === 'file') {
+          setFileData(loaded.res);
+          setDiffData(null);
+        } else {
+          setDiffData(loaded.res);
           setFileData(null);
         }
+        setLoadSeq((n) => n + 1);
+      })
+      .catch((err) => {
+        if (token !== navTokenRef.current) return;
+        notify('error', err instanceof Error ? err.message : 'Failed to load content');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (token === navTokenRef.current) setLoading(false);
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [viewerState, baselineMap]);
+  }, [viewerState, baselineShaForView, reloadNonce]);
 
   // Fetch refs & file list when in custom-compare mode
   useEffect(() => {
@@ -271,6 +765,67 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       </div>
     );
   }
+
+  const workingTarget = workingTargetOf(currentRequest);
+  const editable = Boolean(editMeta) && !editBlock;
+  // Deleted files in a diff already say "deleted/missing" in the label row.
+  const showReadOnlyChip =
+    !editable &&
+    Boolean(workingTarget) &&
+    Boolean(editBlock) &&
+    editBlock !== 'not-working-tree' &&
+    !(editBlock === 'missing' && currentRequest?.type === 'diff');
+
+  const handleRevertClick = async () => {
+    const b = bufRef.current;
+    if (!b || !b.dirty) return;
+    const answer = await ask(
+      `Revert unsaved edits to ${b.meta.filePath}?`,
+      'Your unsaved edits will be lost.',
+      ['Revert', 'Cancel'],
+      1,
+      1
+    );
+    if (answer === 0) revert();
+  };
+
+  const handleOpenExternal = async () => {
+    if (!workingTarget) return;
+    const b = bufRef.current;
+    if (b?.dirty) {
+      const answer = await ask(
+        `Save changes to ${b.meta.filePath} before opening it in another editor?`,
+        'The other editor reads the file from disk.',
+        ['Save', 'Open Without Saving', 'Cancel'],
+        2
+      );
+      if (answer === 2 || answer < 0) return;
+      if (answer === 0 && !(await save())) return;
+    }
+    const res = await window.gitViewer.openFileExternal(
+      workingTarget.repoPath,
+      workingTarget.filePath
+    );
+    if (!res.ok) {
+      notify('error', `Could not open ${workingTarget.filePath}: ${res.error ?? 'unknown error'}`);
+    } else if (res.revealed) {
+      notify('success', 'Executable file shown in its folder instead of being run.');
+    }
+  };
+
+  const handleBannerReload = () => {
+    const b = bufRef.current;
+    if (!b) return;
+    if (diskBanner === 'deleted') {
+      // Nothing to reload: show the file as it is now (missing).
+      b.dirty = false;
+      reportDirty(b, false);
+      detachBuffer();
+      setReloadNonce((n) => n + 1);
+      return;
+    }
+    void refetchAndApply('reload');
+  };
 
   const renderSlotControls = (
     label: string,
@@ -430,6 +985,52 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {editable && editMeta && (
+            <>
+              {dirty && (
+                <span className="edit-unsaved-pill" title="This file has unsaved edits">
+                  ● Unsaved
+                </span>
+              )}
+              <span
+                className="edit-chip"
+                title="Saved back with the same encoding and line endings"
+              >
+                {ENCODING_LABELS[editMeta.encoding]} · {editMeta.eol}
+              </span>
+              <button
+                className={`btn ${dirty ? 'btn-primary' : ''}`}
+                style={{ padding: '2px 8px' }}
+                disabled={!dirty || saving}
+                onClick={() => void save()}
+                title="Save (Ctrl+S / ⌘S)"
+              >
+                <Save size={13} /> {saving ? 'Saving...' : 'Save'}
+              </button>
+              <button
+                className="icon-btn edit-action"
+                disabled={!dirty || saving}
+                onClick={() => void handleRevertClick()}
+                title="Revert unsaved edits"
+              >
+                <RotateCcw size={14} />
+              </button>
+            </>
+          )}
+          {showReadOnlyChip && editBlock && (
+            <span className="edit-chip readonly" title="This file cannot be edited here">
+              Read-only: {READ_ONLY_LABELS[editBlock]}
+            </span>
+          )}
+          {workingTarget && editBlock !== 'missing' && (
+            <button
+              className="icon-btn"
+              onClick={() => void handleOpenExternal()}
+              title="Open in external editor"
+            >
+              <ExternalLink size={14} />
+            </button>
+          )}
           {viewerState.mode === 'working-diff' && (
             <div className="segmented">
               <button
@@ -608,6 +1209,22 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         </div>
       )}
 
+      {diskBanner && (
+        <div className="disk-banner" role="alert">
+          <span>
+            {diskBanner === 'deleted'
+              ? 'This file was deleted on disk. Your edits cannot be saved to it.'
+              : 'This file was changed on disk. Saving will ask before overwriting it.'}
+          </span>
+          <button className="btn" onClick={handleBannerReload}>
+            {diskBanner === 'deleted' ? 'Discard my edits' : 'Reload from disk'}
+          </button>
+          <button className="btn" onClick={() => setDiskBanner(null)}>
+            Keep my edits
+          </button>
+        </div>
+      )}
+
       <div className="editor-container" ref={containerRef}>
         {loading ? (
           <div className="empty-state">Loading content...</div>
@@ -616,15 +1233,18 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             <div className="empty-state">{fileData.content}</div>
           ) : (
             <Editor
+              key={loadSeq}
               height="100%"
               theme={resolvedTheme === 'dark' ? 'vs-dark' : 'vs'}
               language={fileData.language}
-              value={fileData.content}
-              onMount={(editor) => {
+              defaultValue={fileData.content}
+              onMount={(editor, m) => {
                 editorRef.current = editor;
+                attachBuffer(editor, m);
               }}
               options={{
-                readOnly: true,
+                readOnly: !editable,
+                unusualLineTerminators: 'off',
                 minimap: { enabled: false },
                 wordWrap:
                   wordWrap === 'on' || (wordWrap === 'auto' && paneWidth < 680)
@@ -644,16 +1264,20 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
             </div>
           ) : (
             <DiffEditor
+              key={loadSeq}
               height="100%"
               theme={resolvedTheme === 'dark' ? 'vs-dark' : 'vs'}
               language={diffData.language}
               original={diffData.leftContent}
               modified={diffData.rightContent}
-              onMount={(editor) => {
+              onMount={(editor, m) => {
                 diffEditorRef.current = editor;
+                attachBuffer(editor.getModifiedEditor(), m);
               }}
               options={{
-                readOnly: true,
+                readOnly: !editable,
+                originalEditable: false,
+                unusualLineTerminators: 'off',
                 renderSideBySide: sideBySide,
                 useInlineViewWhenSpaceIsLimited: true,
                 renderSideBySideInlineBreakpoint: 720,

@@ -78,6 +78,10 @@ export interface DiffContentResult {
   language: string;
   isBinary: boolean;
   error?: string;
+  /** Set when the right side is an editable working-tree file. */
+  rightEditable?: WorkingFileMeta;
+  /** Why a working-tree right side cannot be edited. */
+  rightReadOnlyReason?: ReadOnlyReason;
 }
 
 export interface FileContentResult {
@@ -85,6 +89,72 @@ export interface FileContentResult {
   language: string;
   isBinary: boolean;
   error?: string;
+  editable?: WorkingFileMeta;
+  readOnlyReason?: ReadOnlyReason;
+}
+
+export type TextEncodingKind = 'utf8' | 'utf8bom' | 'utf16le' | 'utf16be' | 'windows1252';
+export type LineEnding = 'LF' | 'CRLF';
+
+/** What the editor needs to save a working-tree file back byte-exactly. */
+export interface WorkingFileMeta {
+  repoPath: string;
+  filePath: string;
+  /** Real path on disk (symlinks resolved). */
+  absPath: string;
+  encoding: TextEncodingKind;
+  eol: LineEnding;
+  /** sha1 of the bytes the content was decoded from. */
+  hash: string;
+  mtimeMs: number;
+  size: number;
+}
+
+export type ReadOnlyReason =
+  | 'binary'
+  | 'too-large'
+  | 'missing'
+  | 'mixed-eol'
+  | 'symlink-outside'
+  | 'not-working-tree';
+
+export interface SaveFileRequest {
+  repoPath: string;
+  filePath: string;
+  content: string;
+  encoding: TextEncodingKind;
+  eol: LineEnding;
+  expectedHash: string;
+  force?: boolean;
+  allowEncodingChange?: boolean;
+}
+
+export type SaveFileResult =
+  | { status: 'saved'; meta: WorkingFileMeta }
+  | { status: 'conflict'; disk: { exists: boolean; hash?: string } }
+  | { status: 'unencodable' }
+  | { status: 'error'; message: string; code?: string };
+
+export interface FileStatResult {
+  exists: boolean;
+  mtimeMs?: number;
+  size?: number;
+}
+
+export interface FileChangedBroadcast {
+  absPath: string;
+  hash: string;
+  mtimeMs: number;
+  size: number;
+}
+
+export interface MessageBoxRequest {
+  type?: 'warning' | 'question' | 'info';
+  message: string;
+  detail?: string;
+  buttons: string[];
+  defaultId?: number;
+  cancelId?: number;
 }
 
 export interface CommitActionTarget {

@@ -126,10 +126,333 @@ import {
   PushTarget,
   RepoBatchTarget,
   RepoSummary,
-  SyncRepoOptions
+  MessageBoxRequest,
+  SaveFileRequest,
+  SaveFileResult,
+  SyncRepoOptions,
+  TextEncodingKind,
+  WorkingFileMeta
 } from '../shared/types';
+import {
+  RepoFileError,
+  applyEol,
+  encodeText,
+  hashBytes,
+  resolveRepoFile,
+  writeInPlace
+} from './textFile';
 
 const windowInitialRootMap = new Map<number, string>();
+
+// ---------------------------------------------------------------------------
+// Inline editor: per-window unsaved-edit state, prompts and file saving.
+// Everything is keyed by BrowserWindow id (from the IPC sender), never global,
+// so several windows/workspaces in one process stay independent.
+// ---------------------------------------------------------------------------
+
+const MAX_EDIT_FILE_BYTES = 2 * 1024 * 1024;
+const IS_E2E = process.env.GITSANGAM_E2E === '1';
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+interface EditorWinState {
+  dirty: boolean;
+  label?: string;
+  allowClose: boolean;
+  prompting: boolean;
+  unresponsive: boolean;
+}
+
+const editorState = new Map<number, EditorWinState>();
+/** Repo paths from this window's last workspace scan: the save allowlist. */
+const windowRepoPaths = new Map<number, Set<string>>();
+let quitApproved = false;
+let quitPrompting = false;
+/** Serialises native prompts raised by the main process across windows. */
+let promptChain: Promise<unknown> = Promise.resolve();
+let saveRequestSeq = 0;
+
+function pathKey(p: string): string {
+  const resolved = path.resolve(p);
+  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
+}
+
+function getEditorState(winId: number): EditorWinState {
+  let st = editorState.get(winId);
+  if (!st) {
+    st = { dirty: false, allowClose: false, prompting: false, unresponsive: false };
+    editorState.set(winId, st);
+  }
+  return st;
+}
+
+function runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const next = promptChain.then(fn, fn);
+  promptChain = next.catch(() => undefined);
+  return next;
+}
+
+interface AskOptions {
+  type?: 'none' | 'info' | 'error' | 'question' | 'warning';
+  message: string;
+  detail?: string;
+  buttons: string[];
+  defaultId?: number;
+  cancelId?: number;
+}
+
+type E2EGlobals = typeof globalThis & {
+  __gsDialogQueue?: number[];
+  __gsDialogLog?: { message: string; buttons: string[]; answer: number }[];
+};
+
+/** Test hook: answers come from a queue driven over the main-process inspector. */
+function e2eAnswer(opts: AskOptions): number {
+  const g = globalThis as E2EGlobals;
+  const queued = g.__gsDialogQueue?.shift();
+  const answer =
+    typeof queued === 'number' ? queued : opts.cancelId ?? opts.buttons.length - 1;
+  (g.__gsDialogLog ??= []).push({ message: opts.message, buttons: opts.buttons, answer });
+  return answer;
+}
+
+function normaliseAsk(opts: AskOptions): Electron.MessageBoxOptions {
+  return {
+    type: opts.type ?? 'warning',
+    message: opts.message,
+    detail: opts.detail,
+    buttons: opts.buttons,
+    defaultId: opts.defaultId ?? 0,
+    cancelId: opts.cancelId ?? opts.buttons.length - 1,
+    noLink: true
+  };
+}
+
+/** Every native prompt goes through here (window-modal when a window is given). */
+async function askUser(win: BrowserWindow | null, opts: AskOptions): Promise<number> {
+  if (IS_E2E) return e2eAnswer(opts);
+  const box = normaliseAsk(opts);
+  const res =
+    win && !win.isDestroyed()
+      ? await dialog.showMessageBox(win, box)
+      : await dialog.showMessageBox(box);
+  return res.response;
+}
+
+function askUserSync(win: BrowserWindow, opts: AskOptions): number {
+  if (IS_E2E) return e2eAnswer(opts);
+  return dialog.showMessageBoxSync(win, normaliseAsk(opts));
+}
+
+/**
+ * Asks the renderer to save its buffer. Waits up to 3 s for an acknowledgement
+ * (a hung renderer cannot answer), then for the save result without a timeout:
+ * the save itself may show its own prompts (conflict, encoding).
+ */
+function requestRendererSave(win: BrowserWindow): Promise<boolean> {
+  const st = getEditorState(win.id);
+  const wc = win.webContents;
+  const id = ++saveRequestSeq;
+  return new Promise<boolean>((resolve) => {
+    let acked = false;
+    let done = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      ipcMain.removeListener('editor:saveAck', onAck);
+      ipcMain.removeListener('editor:saveResult', onResult);
+      if (!wc.isDestroyed()) wc.removeListener('render-process-gone', onGone);
+      win.removeListener('closed', onGone);
+      resolve(ok);
+    };
+    const onAck = (e: Electron.IpcMainEvent, ackId: unknown) => {
+      if (e.sender !== wc || ackId !== id) return;
+      acked = true;
+      if (timer) clearTimeout(timer);
+    };
+    const onResult = (e: Electron.IpcMainEvent, payload: { id?: unknown; ok?: unknown }) => {
+      if (e.sender !== wc || !payload || payload.id !== id) return;
+      finish(payload.ok === true);
+    };
+    const onGone = () => finish(false);
+    const notResponding = async () => {
+      if (acked || done) return;
+      const answer = await askUser(win, {
+        type: 'warning',
+        message: 'The window is not responding.',
+        detail: 'Your unsaved edits cannot be saved while the window is not responding.',
+        buttons: ['Close Without Saving', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1
+      });
+      finish(answer === 0);
+    };
+    ipcMain.on('editor:saveAck', onAck);
+    ipcMain.on('editor:saveResult', onResult);
+    wc.once('render-process-gone', onGone);
+    win.once('closed', onGone);
+    if (st.unresponsive) {
+      void notResponding();
+      return;
+    }
+    timer = setTimeout(() => void notResponding(), 3000);
+    wc.send('editor:saveRequest', id);
+  });
+}
+
+/** Save / Don't Save / Cancel for one window. Resolves true when it may close. */
+function resolveDirtyWindow(win: BrowserWindow): Promise<boolean> {
+  const st = getEditorState(win.id);
+  return runExclusive(async () => {
+    if (win.isDestroyed()) return true;
+    if (!st.dirty) return true;
+    st.prompting = true;
+    try {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      const answer = await askUser(win, {
+        type: 'warning',
+        message: `Save changes to ${st.label || 'the open file'}?`,
+        detail: "Your changes will be lost if you don't save them.",
+        buttons: ['Save', "Don't Save", 'Cancel'],
+        defaultId: 0,
+        cancelId: 2
+      });
+      if (answer === 1) return true;
+      if (answer !== 0) return false;
+      return await requestRendererSave(win);
+    } finally {
+      st.prompting = false;
+    }
+  });
+}
+
+/** One save at a time per file, across all windows. */
+const pathLocks = new Map<string, Promise<unknown>>();
+function withPathLock<T>(absPath: string, fn: () => Promise<T>): Promise<T> {
+  const key = pathKey(absPath);
+  const prev = pathLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  pathLocks.set(key, tail);
+  void tail.then(() => {
+    if (pathLocks.get(key) === tail) pathLocks.delete(key);
+  });
+  return next;
+}
+
+const ENCODINGS: TextEncodingKind[] = ['utf8', 'utf8bom', 'utf16le', 'utf16be', 'windows1252'];
+
+function friendlySaveError(err: unknown): { message: string; code?: string } {
+  if (err instanceof RepoFileError) {
+    return { message: err.message, code: err.code };
+  }
+  const code = (err as NodeJS.ErrnoException)?.code;
+  switch (code) {
+    case 'EPERM':
+    case 'EACCES':
+      return { message: 'The file is read-only or locked by another program.', code };
+    case 'EBUSY':
+      return { message: 'The file is locked by another program.', code };
+    case 'ENOENT':
+      return { message: 'File no longer exists.', code };
+    default:
+      return { message: err instanceof Error ? err.message : String(err), code };
+  }
+}
+
+function senderAllowsRepo(winId: number | undefined, repoPath: string): boolean {
+  if (winId === undefined || typeof repoPath !== 'string' || !repoPath) return false;
+  return windowRepoPaths.get(winId)?.has(pathKey(repoPath)) ?? false;
+}
+
+async function saveWorkingFile(
+  winId: number | undefined,
+  req: SaveFileRequest
+): Promise<SaveFileResult> {
+  try {
+    if (
+      !req ||
+      typeof req.content !== 'string' ||
+      typeof req.expectedHash !== 'string' ||
+      !ENCODINGS.includes(req.encoding) ||
+      (req.eol !== 'LF' && req.eol !== 'CRLF')
+    ) {
+      return { status: 'error', message: 'Invalid save request.' };
+    }
+    if (!senderAllowsRepo(winId, req.repoPath)) {
+      return { status: 'error', message: 'This repository is not open in this window.' };
+    }
+    const absPath = await resolveRepoFile(req.repoPath, req.filePath, { forWrite: true });
+    const result = await withPathLock(absPath, async (): Promise<SaveFileResult> => {
+      const cur = await fs.promises.readFile(absPath);
+      if (cur.length > MAX_EDIT_FILE_BYTES) {
+        return { status: 'error', message: 'The file is too large to edit.' };
+      }
+      const curHash = hashBytes(cur);
+      if (!req.force && curHash !== req.expectedHash) {
+        return { status: 'conflict', disk: { exists: true, hash: curHash } };
+      }
+      const text = applyEol(req.content, req.eol);
+      const enc = encodeText(text, req.encoding);
+      if (enc.encoding !== req.encoding && !req.allowEncodingChange) {
+        return { status: 'unencodable' };
+      }
+      writeInPlace(absPath, enc.data);
+      const st = await fs.promises.stat(absPath);
+      const meta: WorkingFileMeta = {
+        repoPath: req.repoPath,
+        filePath: req.filePath,
+        absPath,
+        encoding: enc.encoding,
+        eol: req.eol,
+        hash: hashBytes(enc.data),
+        mtimeMs: st.mtimeMs,
+        size: st.size
+      };
+      return { status: 'saved', meta };
+    });
+    if (result.status === 'saved') {
+      const payload = {
+        absPath: result.meta.absPath,
+        hash: result.meta.hash,
+        mtimeMs: result.meta.mtimeMs,
+        size: result.meta.size
+      };
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed() || w.id === winId) continue;
+        w.webContents.send('file:changed', payload);
+      }
+    }
+    return result;
+  } catch (err) {
+    if (err instanceof RepoFileError && err.code === 'missing') {
+      return { status: 'conflict', disk: { exists: false } };
+    }
+    return { status: 'error', ...friendlySaveError(err) };
+  }
+}
+
+/** Opening these with the default handler would run them, not edit them. */
+/**
+ * Extensions the OS would run rather than open for editing (shell.openPath
+ * uses the default "open" verb). These are revealed in the file manager
+ * instead, so a file in a cloned repo can never execute from this button.
+ */
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  // Windows executables, scripts and shell links
+  '.bat', '.cmd', '.exe', '.com', '.scr', '.pif', '.cpl', '.msc', '.msi', '.msp',
+  '.mst', '.vb', '.vbs', '.vbe', '.js', '.jse', '.ws', '.wsf', '.wsh', '.hta',
+  '.lnk', '.url', '.scf', '.reg', '.ps1', '.psm1', '.psd1', '.ps1xml', '.psc1',
+  '.application', '.appref-ms', '.gadget', '.settingcontent-ms', '.library-ms',
+  '.inf', '.ins', '.isp', '.jar', '.py', '.pyw', '.pyz', '.rb', '.pl', '.php',
+  '.diagcab', '.xll', '.chm',
+  // macOS
+  '.command', '.app', '.tool', '.terminal', '.workflow', '.action', '.pkg',
+  '.dmg', '.scpt', '.applescript', '.webloc', '.inetloc', '.fileloc'
+]);
 
 interface WindowState {
   width: number;
@@ -295,9 +618,60 @@ function createWindow(initialRoot?: string): void {
   win.on('move', schedulePersist);
   win.on('maximize', persistBounds);
   win.on('unmaximize', persistBounds);
-  win.on('close', () => {
+  const winId = win.id;
+  getEditorState(winId);
+  windowRepoPaths.set(winId, new Set());
+
+  win.on('close', (e) => {
     if (saveTimer) clearTimeout(saveTimer);
     persistBounds();
+    const st = editorState.get(winId);
+    if (!st?.dirty || st.allowClose || quitApproved) return;
+    e.preventDefault();
+    if (st.prompting) {
+      win.focus();
+      return;
+    }
+    void resolveDirtyWindow(win).then((ok) => {
+      if (ok && !win.isDestroyed()) {
+        st.allowClose = true;
+        win.destroy();
+      }
+    });
+  });
+
+  win.on('unresponsive', () => {
+    getEditorState(winId).unresponsive = true;
+  });
+  win.on('responsive', () => {
+    getEditorState(winId).unresponsive = false;
+  });
+  const markClean = () => {
+    const st = editorState.get(winId);
+    if (!st) return;
+    st.dirty = false;
+    st.label = undefined;
+    if (process.platform === 'darwin' && !win.isDestroyed()) win.setDocumentEdited(false);
+  };
+  win.webContents.on('did-navigate', markClean);
+  win.webContents.on('render-process-gone', markClean);
+  // Reload (Ctrl+R / Cmd+R from the default menu) or any unload while dirty:
+  // the renderer's beforeunload vetoes it and we ask here.
+  win.webContents.on('will-prevent-unload', (ev) => {
+    const st = editorState.get(winId);
+    if (quitApproved || st?.allowClose) {
+      ev.preventDefault();
+      return;
+    }
+    const answer = askUserSync(win, {
+      type: 'warning',
+      message: `Discard unsaved changes${st?.label ? ` to ${st.label}` : ''}?`,
+      detail: 'Reloading the window will lose your unsaved edits.',
+      buttons: ['Discard Changes', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1
+    });
+    if (answer === 0) ev.preventDefault();
   });
 
   const wcId = win.webContents.id;
@@ -325,10 +699,26 @@ function createWindow(initialRoot?: string): void {
 
   win.on('closed', () => {
     windowInitialRootMap.delete(wcId);
+    editorState.delete(winId);
+    windowRepoPaths.delete(winId);
   });
 }
 
 app.setAppUserModelId('com.venkat.gitsangam');
+
+// Test hook: a separate profile, so automated runs never touch (or collide via
+// the single-instance lock with) the user's real app data.
+if (process.env.GITSANGAM_USER_DATA) {
+  app.setPath('userData', path.resolve(process.env.GITSANGAM_USER_DATA));
+}
+if (IS_E2E) {
+  (globalThis as Record<string, unknown>).__gsE2E = {
+    app,
+    BrowserWindow,
+    editorState,
+    windowRepoPaths
+  };
+}
 
 // One process owns all windows, so they never race on window/workspace state
 // files. A second launch opens its folder argument (or focuses) in this one.
@@ -437,7 +827,8 @@ app.whenReady().then(() => {
 
   ipcMain.handle('workspace:scan', async (e, rootPath: string) => {
     saveLastWorkspaceRoot(rootPath);
-    return scanWorkspace(rootPath, (partialRepos, totalCount) => {
+    const winId = BrowserWindow.fromWebContents(e.sender)?.id;
+    const result = await scanWorkspace(rootPath, (partialRepos, totalCount) => {
       if (!e.sender.isDestroyed()) {
         e.sender.send('workspace:scan-progress', {
           rootPath,
@@ -446,6 +837,69 @@ app.whenReady().then(() => {
         });
       }
     });
+    if (winId !== undefined && windowRepoPaths.has(winId)) {
+      windowRepoPaths.set(winId, new Set(result.repos.map((r) => pathKey(r.path))));
+    }
+    return result;
+  });
+
+  ipcMain.handle('file:save', async (e, req: SaveFileRequest) => {
+    const winId = BrowserWindow.fromWebContents(e.sender)?.id;
+    return saveWorkingFile(winId, req);
+  });
+
+  ipcMain.handle('file:stat', async (_e, repoPath: string, filePath: string) => {
+    try {
+      const abs = await resolveRepoFile(repoPath, filePath, { forWrite: false });
+      const st = await fs.promises.stat(abs);
+      return { exists: true, mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      return { exists: false };
+    }
+  });
+
+  ipcMain.handle(
+    'shell:openFileExternal',
+    async (e, repoPath: string, filePath: string) => {
+      const winId = BrowserWindow.fromWebContents(e.sender)?.id;
+      if (!senderAllowsRepo(winId, repoPath)) {
+        return { ok: false, error: 'This repository is not open in this window.' };
+      }
+      try {
+        const abs = await resolveRepoFile(repoPath, filePath, { forWrite: false });
+        if (BLOCKED_OPEN_EXTENSIONS.has(path.extname(abs).toLowerCase())) {
+          shell.showItemInFolder(abs);
+          return { ok: true, revealed: true };
+        }
+        const error = await shell.openPath(abs);
+        return error ? { ok: false, error } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: friendlySaveError(err).message };
+      }
+    }
+  );
+
+  ipcMain.handle('dialog:showMessage', async (e, req: MessageBoxRequest) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!req || typeof req.message !== 'string' || !Array.isArray(req.buttons)) return -1;
+    return askUser(win, {
+      type: req.type ?? 'warning',
+      message: req.message,
+      detail: typeof req.detail === 'string' ? req.detail : undefined,
+      buttons: req.buttons.map(String).slice(0, 4),
+      defaultId: req.defaultId,
+      cancelId: req.cancelId
+    });
+  });
+
+  ipcMain.on('editor:dirtyState', (e, payload: { dirty?: unknown; label?: unknown }) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!win || win.isDestroyed()) return;
+    const st = getEditorState(win.id);
+    st.dirty = payload?.dirty === true;
+    st.label = typeof payload?.label === 'string' ? payload.label : undefined;
+    if (!st.dirty) st.allowClose = false;
+    if (process.platform === 'darwin') win.setDocumentEdited(st.dirty);
   });
 
   ipcMain.handle('workspace:watch', async () => {
@@ -697,8 +1151,11 @@ app.whenReady().then(() => {
         } else {
           await shell.openPath(path.dirname(resolved));
         }
-      } else {
+      } else if (isDirectory(resolved)) {
         await shell.openPath(resolved);
+      } else if (fs.existsSync(resolved)) {
+        // Never "open" a file here: openPath would run executables.
+        shell.showItemInFolder(resolved);
       }
     }
   );
@@ -769,6 +1226,36 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('before-quit', (e) => {
+  if (quitApproved) return;
+  const dirty = BrowserWindow.getAllWindows().filter(
+    (w) => !w.isDestroyed() && editorState.get(w.id)?.dirty
+  );
+  if (dirty.length === 0) {
+    quitApproved = true;
+    return;
+  }
+  e.preventDefault();
+  if (quitPrompting) return;
+  quitPrompting = true;
+  void (async () => {
+    try {
+      for (const w of dirty) {
+        if (!w.isDestroyed() && !(await resolveDirtyWindow(w))) return;
+      }
+      quitApproved = true;
+      // Destroy the windows already answered for: a hung renderer could not
+      // run its unload handlers anyway.
+      for (const w of dirty) {
+        if (!w.isDestroyed()) w.destroy();
+      }
+      app.quit();
+    } finally {
+      quitPrompting = false;
+    }
+  })();
 });
 
 app.on('window-all-closed', () => {
