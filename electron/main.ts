@@ -19,34 +19,35 @@ import path from 'path';
  */
 function ensureUnixPath(): void {
   if (process.platform === 'win32') return;
-  const parts = new Set((process.env.PATH ?? '').split(path.delimiter).filter(Boolean));
-  try {
-    const shell = process.env.SHELL || '/bin/zsh';
-    const out = execFileSync(shell, ['-ilc', 'printf "__PATH__%s__PATH__" "$PATH"'], {
-      encoding: 'utf8',
-      timeout: 3000,
-      stdio: ['ignore', 'pipe', 'ignore']
-    });
-    const match = out.match(/__PATH__(.*)__PATH__/);
-    if (match) {
-      for (const p of match[1].split(path.delimiter)) if (p) parts.add(p);
+  const current = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  // Launched from a terminal (incl. npm run dev): the inherited PATH is already
+  // the user's, possibly with deliberate overrides; keep it first.
+  const fromTerminal = Boolean(process.env.TERM || process.env.SHLVL);
+  const loginPaths: string[] = [];
+  if (!fromTerminal) {
+    try {
+      const shell = process.env.SHELL || '/bin/zsh';
+      // Login (not interactive) shell: reads the profile files that set PATH
+      // without running prompt/plugin setup that may hang or print noise.
+      const out = execFileSync(shell, ['-lc', 'printf "__PATH__%s__PATH__" "$PATH"'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const match = out.match(/__PATH__(.*)__PATH__/);
+      if (match) loginPaths.push(...match[1].split(path.delimiter).filter(Boolean));
+    } catch {
+      // fall back to well-known locations below
     }
-  } catch {
-    // fall back to well-known locations below
   }
-  for (const p of [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/opt/local/bin',
-    '/usr/bin',
-    '/bin'
-  ]) {
-    parts.add(p);
-  }
-  process.env.PATH = [...parts].join(path.delimiter);
+  const wellKnown = ['/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin', '/bin'];
+  // The GUI-launch PATH is the bare system default (/usr/bin first, where macOS
+  // has only the xcode-select git shim), so the user's own entries go first.
+  const ordered = fromTerminal
+    ? [...current, ...wellKnown]
+    : [...loginPaths, ...wellKnown, ...current];
+  process.env.PATH = [...new Set(ordered)].join(path.delimiter);
 }
-
-ensureUnixPath();
 
 function isDirectory(p: string): boolean {
   try {
@@ -340,8 +341,12 @@ let appReady = false;
 const pendingOpenRoots: string[] = [];
 
 app.on('second-instance', (_event, argv, workingDirectory) => {
-  if (!appReady) return;
   const root = findRootArg(argv, workingDirectory);
+  if (!appReady) {
+    // Startup is still running; the ready handler opens queued roots.
+    if (root) pendingOpenRoots.push(root);
+    return;
+  }
   if (root) {
     createWindow(root);
     return;
@@ -385,6 +390,8 @@ app.on('web-contents-created', (_event, contents) => {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
+  // Before any git call: GUI launches on macOS/Linux lack the shell PATH.
+  ensureUnixPath();
 
   ipcMain.handle('workspace:pickFolder', async (e) => {
     const parentWin = BrowserWindow.fromWebContents(e.sender) ?? undefined;

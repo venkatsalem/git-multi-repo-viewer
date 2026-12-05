@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { existsSync } from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -57,8 +58,31 @@ const SKIP_DIRS = new Set([
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const GIT_MAX_BUFFER = 25 * 1024 * 1024;
-const GIT_LOCAL_TIMEOUT_MS = 2 * 60 * 1000;
-const GIT_NETWORK_TIMEOUT_MS = 5 * 60 * 1000;
+const GIT_READ_TIMEOUT_MS = 2 * 60 * 1000;
+/**
+ * Only read-only queries get a timeout. Commands that change the repository or
+ * talk to a remote (commit with hooks, checkout with LFS, pull, push, ...) are
+ * never killed part-way: that would leave .git/index.lock, a half-done merge or
+ * a pending autostash behind, and hook/remote-helper processes running.
+ */
+const READ_ONLY_SUBCOMMANDS = new Set([
+  '--version',
+  'status',
+  'log',
+  'show',
+  'diff',
+  'diff-tree',
+  'rev-parse',
+  'rev-list',
+  'ls-files',
+  'for-each-ref',
+  'show-ref',
+  'merge-base',
+  'check-ref-format',
+  'config',
+  'remote',
+  'tag'
+]);
 const SCAN_CONCURRENCY = 8;
 // Windows caps a whole command line at ~32K chars; keep path lists well below.
 const MAX_PATH_ARGS_CHARS = 24000;
@@ -96,12 +120,21 @@ function decodeTextBuffer(buf: Buffer): { text: string; isBinary: boolean } {
  * Built lazily so PATH fixes applied at startup are picked up.
  */
 function gitEnv(): NodeJS.ProcessEnv {
-  return {
+  // Only git's *messages* are forced to English (LC_MESSAGES=C). The character
+  // locale is left alone, because hooks, credential helpers and filters inherit
+  // this environment and may need UTF-8 to handle non-ASCII paths/messages.
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
-    LC_ALL: 'C',
+    LC_MESSAGES: 'C',
     LANGUAGE: '',
     GIT_TERMINAL_PROMPT: '0'
   };
+  if (env.LC_ALL) {
+    // LC_ALL would override LC_MESSAGES; keep its character settings instead.
+    env.LC_CTYPE = env.LC_CTYPE || env.LC_ALL;
+    delete env.LC_ALL;
+  }
+  return env;
 }
 
 interface GitRunOptions {
@@ -109,9 +142,18 @@ interface GitRunOptions {
   input?: string;
 }
 
-function describeGitError(err: unknown, args: string[], timeout: number): Error {
+function describeGitError(
+  err: unknown,
+  args: string[],
+  timeout: number,
+  repoPath: string
+): Error {
   const e = err as NodeJS.ErrnoException & { killed?: boolean };
   if (e?.code === 'ENOENT') {
+    // Node also reports "spawn git ENOENT" when the working folder is missing.
+    if (!existsSync(repoPath)) {
+      return new Error(`Repository folder no longer exists: ${repoPath}`);
+    }
     return new Error(
       'Git executable not found. Install Git and make sure it is on your PATH.'
     );
@@ -130,7 +172,8 @@ async function execGit<T extends string | Buffer>(
   encoding: T extends Buffer ? 'buffer' : 'utf8',
   opts: GitRunOptions = {}
 ): Promise<{ stdout: T; stderr: string }> {
-  const timeout = opts.timeout ?? GIT_LOCAL_TIMEOUT_MS;
+  const timeout =
+    opts.timeout ?? (READ_ONLY_SUBCOMMANDS.has(args[0] ?? '') ? GIT_READ_TIMEOUT_MS : 0);
   const promise = execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd: repoPath,
     encoding: encoding as BufferEncoding,
@@ -148,7 +191,7 @@ async function execGit<T extends string | Buffer>(
     const { stdout, stderr } = await promise;
     return { stdout: stdout as unknown as T, stderr: String(stderr ?? '') };
   } catch (err) {
-    throw describeGitError(err, args, timeout);
+    throw describeGitError(err, args, timeout, repoPath);
   }
 }
 
@@ -225,7 +268,10 @@ export async function checkGitAvailable(): Promise<GitAvailability> {
     return { ok: true, version: out.trim() };
   } catch (err) {
     let message = err instanceof Error ? err.message : String(err);
-    if (process.platform === 'darwin' && /xcrun|developer path/i.test(message)) {
+    if (
+      process.platform === 'darwin' &&
+      /xcrun|xcode-select|developer (path|tools)/i.test(message)
+    ) {
       message =
         'Git is not installed. Run "xcode-select --install" in Terminal, or install Git with Homebrew ("brew install git").';
     }
@@ -1173,9 +1219,7 @@ export async function runGitRemoteAction(
         ? ['pull', '--no-edit']
         : ['push'];
   try {
-    const { stdout, stderr } = await runGitFull(repoPath, args, {
-      timeout: GIT_NETWORK_TIMEOUT_MS
-    });
+    const { stdout, stderr } = await runGitFull(repoPath, args);
     const combined = `${stdout}\n${stderr}`.trim();
     return {
       ok: true,
@@ -1261,9 +1305,7 @@ export async function pushCommits(
       ).trim();
 
       if (!target.commitSha || target.commitSha === headSha) {
-        await runGit(target.repoPath, ['push'], {
-          timeout: GIT_NETWORK_TIMEOUT_MS
-        });
+        await runGit(target.repoPath, ['push']);
         return {
           repoId: target.repoId,
           repoName: target.repoName,
@@ -1296,9 +1338,7 @@ export async function pushCommits(
         target.repoPath
       );
 
-      await runGit(target.repoPath, ['push', remote, `${commitSha}:${mergeRef}`], {
-        timeout: GIT_NETWORK_TIMEOUT_MS
-      });
+      await runGit(target.repoPath, ['push', remote, `${commitSha}:${mergeRef}`]);
 
       return {
         repoId: target.repoId,
@@ -1343,7 +1383,7 @@ async function runGitNetwork(
   repoPath: string,
   args: string[]
 ): Promise<{ stdout: string; stderr: string }> {
-  return runGitFull(repoPath, args, { timeout: GIT_NETWORK_TIMEOUT_MS });
+  return runGitFull(repoPath, args);
 }
 
 export async function fetchAllRepos(
@@ -1823,21 +1863,21 @@ export async function compareBranches(
   let directChangedPaths: Set<string> | null = null;
   if (mode === 'direct') {
     [nameStatusRaw, numstatRaw] = await Promise.all([
-      runGit(repo.path, ['diff', '--name-status', '-M', '-z', baseRef, cleanTarget]).catch(
+      runGit(repo.path, ['diff', '--name-status', '-M', '-z', baseRef, cleanTarget, '--']).catch(
         () => ''
       ),
-      runGit(repo.path, ['diff', '--numstat', '-M', '-z', baseRef, cleanTarget]).catch(
+      runGit(repo.path, ['diff', '--numstat', '-M', '-z', baseRef, cleanTarget, '--']).catch(
         () => ''
       )
     ]);
   } else {
     try {
       const [nsRaw, numRaw, directNamesRaw] = await Promise.all([
-        runGit(repo.path, ['diff', '--name-status', '-M', '-z', `${baseRef}...${cleanTarget}`]),
-        runGit(repo.path, ['diff', '--numstat', '-M', '-z', `${baseRef}...${cleanTarget}`]).catch(
+        runGit(repo.path, ['diff', '--name-status', '-M', '-z', `${baseRef}...${cleanTarget}`, '--']),
+        runGit(repo.path, ['diff', '--numstat', '-M', '-z', `${baseRef}...${cleanTarget}`, '--']).catch(
           () => ''
         ),
-        runGit(repo.path, ['diff', '--name-only', '-z', baseRef, cleanTarget]).catch(
+        runGit(repo.path, ['diff', '--name-only', '-z', baseRef, cleanTarget, '--']).catch(
           () => ''
         )
       ]);
@@ -1848,10 +1888,10 @@ export async function compareBranches(
       );
     } catch {
       [nameStatusRaw, numstatRaw] = await Promise.all([
-        runGit(repo.path, ['diff', '--name-status', '-M', '-z', baseRef, cleanTarget]).catch(
+        runGit(repo.path, ['diff', '--name-status', '-M', '-z', baseRef, cleanTarget, '--']).catch(
           () => ''
         ),
-        runGit(repo.path, ['diff', '--numstat', '-M', '-z', baseRef, cleanTarget]).catch(
+        runGit(repo.path, ['diff', '--numstat', '-M', '-z', baseRef, cleanTarget, '--']).catch(
           () => ''
         )
       ]);
