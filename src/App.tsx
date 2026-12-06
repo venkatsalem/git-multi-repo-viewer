@@ -58,6 +58,8 @@ import { ViewMode } from './components/TreeOrListRenderer';
 import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
 import { RepoBranchModal } from './components/RepoBranchModal';
 import { RepoInfoModal } from './components/RepoInfoModal';
+import { StashModal } from './components/StashModal';
+import type { RepoActionContext } from './components/repoActionContext';
 import { BatchBranchModal } from './components/BatchBranchModal';
 import {
   CompareSetupModal,
@@ -229,6 +231,7 @@ export const App: React.FC = () => {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
+  const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
   const [branchTargetRepo, setBranchTargetRepo] = useState<RepoSummary | null>(
     null
   );
@@ -506,6 +509,17 @@ export const App: React.FC = () => {
         action: 'This operation changes files in the working tree.'
       }),
     [confirmDiscardIfDirty]
+  );
+
+  /** What the stash / tag / amend / history popups need to act safely. */
+  const repoActionCtx = useMemo<RepoActionContext>(
+    () => ({
+      guard: (repoPaths) => guardRepoMutation(repoPaths),
+      notify: showToast,
+      refresh: (commits = true) =>
+        refreshWorkspaceRef.current(rootPathRef.current, commits)
+    }),
+    [guardRepoMutation, showToast]
   );
 
   const recordRecentRoot = useCallback((pathToSave: string) => {
@@ -2191,6 +2205,15 @@ export const App: React.FC = () => {
               onRemoteAction={handleRemoteAction}
               onOpenBranchModal={setBranchTargetRepo}
               onOpenRepoInfo={setInfoTargetRepo}
+              onOpenStash={(repo) =>
+                setStashTargetPath(
+                  (
+                    repo ??
+                    orderedRepos.find((r) => r.changes.length > 0) ??
+                    orderedRepos[0]
+                  )?.path ?? null
+                )
+              }
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2250,6 +2273,7 @@ export const App: React.FC = () => {
               onRestoreSkipWorktreeRepo={handleRestoreSkipWorktreeRepo}
               onOpenBranchModal={setBranchTargetRepo}
               onOpenRepoInfo={setInfoTargetRepo}
+              onOpenStash={(repo) => setStashTargetPath(repo.path)}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2453,6 +2477,15 @@ export const App: React.FC = () => {
 
       {infoTargetRepo && (
         <RepoInfoModal repo={infoTargetRepo} onClose={() => setInfoTargetRepo(null)} />
+      )}
+
+      {stashTargetPath && orderedRepos.some((r) => r.path === stashTargetPath) && (
+        <StashModal
+          repos={orderedRepos}
+          initialRepoPath={stashTargetPath}
+          ctx={repoActionCtx}
+          onClose={() => setStashTargetPath(null)}
+        />
       )}
 
       {branchTargetRepo && (

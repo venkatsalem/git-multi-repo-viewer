@@ -13,6 +13,7 @@ import {
   FileEntry,
   FileStatResult,
   GitAvailability,
+  GitOpResult,
   GitRemoteActionResult,
   IgnoreFileResult,
   IgnoreTarget,
@@ -26,6 +27,9 @@ import {
   RepoSummary,
   SaveFileRequest,
   SaveFileResult,
+  StashEntry,
+  StashPushOptions,
+  StashRef,
   SyncRepoOptions,
   WorkspaceScanResult
 } from '../shared/types';
@@ -128,6 +132,12 @@ export interface GitViewerApi {
     mode?: 'direct' | 'target-only',
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
+  stashList: (repoPath: string) => Promise<StashEntry[]>;
+  stashPush: (repoPath: string, options?: StashPushOptions) => Promise<GitOpResult>;
+  stashApply: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
+  stashPop: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
+  stashDrop: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
+  stashShow: (repoPath: string, stash: StashRef) => Promise<string>;
   onWorkspaceChanged: (callback: () => void) => () => void;
   onScanProgress: (
     callback: (payload: {
@@ -229,6 +239,12 @@ const api: GitViewerApi = {
       mode,
       baseBranch
     ),
+  stashList: (repoPath) => ipcRenderer.invoke('stash:list', repoPath),
+  stashPush: (repoPath, options) => ipcRenderer.invoke('stash:push', repoPath, options),
+  stashApply: (repoPath, stash) => ipcRenderer.invoke('stash:apply', repoPath, stash),
+  stashPop: (repoPath, stash) => ipcRenderer.invoke('stash:pop', repoPath, stash),
+  stashDrop: (repoPath, stash) => ipcRenderer.invoke('stash:drop', repoPath, stash),
+  stashShow: (repoPath, stash) => ipcRenderer.invoke('stash:show', repoPath, stash),
   onWorkspaceChanged: (callback) => {
     const handler = () => callback();
     ipcRenderer.on('workspace:changed', handler);

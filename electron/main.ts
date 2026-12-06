@@ -121,12 +121,22 @@ import {
   unstageFiles
 } from './gitService';
 import {
+  listStashes,
+  stashApply,
+  stashDrop,
+  stashPop,
+  stashPush,
+  stashShow
+} from './gitAdvanced';
+import {
   CommitActionTarget,
   CompareSource,
   IgnoreTarget,
   PushTarget,
   RepoBatchTarget,
   RepoSummary,
+  StashPushOptions,
+  StashRef,
   MessageBoxRequest,
   SaveFileRequest,
   SaveFileResult,
@@ -362,6 +372,18 @@ function friendlySaveError(err: unknown): { message: string; code?: string } {
     default:
       return { message: err instanceof Error ? err.message : String(err), code };
   }
+}
+
+/**
+ * Repository path from the renderer for the stash/tag/reset/amend/history
+ * calls: must be a repo this window scanned (same allowlist as file saves).
+ */
+function repoFor(e: Electron.IpcMainInvokeEvent, repoPath: unknown): string {
+  const winId = BrowserWindow.fromWebContents(e.sender)?.id;
+  if (typeof repoPath !== 'string' || !senderAllowsRepo(winId, repoPath)) {
+    throw new Error('This repository is not open in this window.');
+  }
+  return repoPath;
 }
 
 function senderAllowsRepo(winId: number | undefined, repoPath: string): boolean {
@@ -1131,6 +1153,24 @@ app.whenReady().then(() => {
     ) => {
       return compareBranches(repo, targetBranch, mode, baseBranch);
     }
+  );
+
+  // --- stash ---
+  ipcMain.handle('stash:list', async (e, repoPath: string) => listStashes(repoFor(e, repoPath)));
+  ipcMain.handle('stash:push', async (e, repoPath: string, options?: StashPushOptions) =>
+    stashPush(repoFor(e, repoPath), options)
+  );
+  ipcMain.handle('stash:apply', async (e, repoPath: string, stash: StashRef) =>
+    stashApply(repoFor(e, repoPath), stash)
+  );
+  ipcMain.handle('stash:pop', async (e, repoPath: string, stash: StashRef) =>
+    stashPop(repoFor(e, repoPath), stash)
+  );
+  ipcMain.handle('stash:drop', async (e, repoPath: string, stash: StashRef) =>
+    stashDrop(repoFor(e, repoPath), stash)
+  );
+  ipcMain.handle('stash:show', async (e, repoPath: string, stash: StashRef) =>
+    stashShow(repoFor(e, repoPath), stash)
   );
 
   ipcMain.handle(

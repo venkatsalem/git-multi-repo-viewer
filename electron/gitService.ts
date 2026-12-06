@@ -70,7 +70,7 @@ const SKIP_DIRS = new Set([
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const GIT_MAX_BUFFER = 25 * 1024 * 1024;
-const GIT_READ_TIMEOUT_MS = 2 * 60 * 1000;
+export const GIT_READ_TIMEOUT_MS = 2 * 60 * 1000;
 /**
  * Only read-only queries get a timeout. Commands that change the repository or
  * talk to a remote (commit with hooks, checkout with LFS, pull, push, ...) are
@@ -93,7 +93,10 @@ const READ_ONLY_SUBCOMMANDS = new Set([
   'check-ref-format',
   'config',
   'remote',
-  'tag'
+  'blame',
+  'ls-remote'
+  // Not here: `tag` (creating/deleting tags also uses it), `stash`, `reset`,
+  // `revert`, `commit`, `push`. Their read-only forms pass an explicit timeout.
 ]);
 const SCAN_CONCURRENCY = 8;
 // Windows caps a whole command line at ~32K chars; keep path lists well below.
@@ -192,7 +195,7 @@ async function execGit<T extends string | Buffer>(
   }
 }
 
-async function runGitFull(
+export async function runGitFull(
   repoPath: string,
   args: string[],
   opts: GitRunOptions = {}
@@ -200,7 +203,7 @@ async function runGitFull(
   return execGit<string>(repoPath, args, 'utf8', opts);
 }
 
-async function runGit(
+export async function runGit(
   repoPath: string,
   args: string[],
   opts: GitRunOptions = {}
@@ -250,7 +253,7 @@ async function runGitForPaths(
  * Rejects refs that git would parse as an option (e.g. "--output=x") or that
  * contain control characters.
  */
-function assertSafeRef(ref: string | undefined, label = 'ref'): string {
+export function assertSafeRef(ref: string | undefined, label = 'ref'): string {
   const clean = (ref ?? '').trim();
   // eslint-disable-next-line no-control-regex
   if (!clean || clean.startsWith('-') || /[\x00-\x1f\x7f]/.test(clean)) {
@@ -749,7 +752,7 @@ export async function getRepoRefs(repoPath: string): Promise<RepoRefs> {
         'refs/heads',
         'refs/remotes'
       ]),
-      runGit(repoPath, ['tag', '--sort=-creatordate'])
+      runGit(repoPath, ['tag', '--sort=-creatordate'], { timeout: GIT_READ_TIMEOUT_MS })
     ]);
     return {
       branches: branchesRaw

@@ -33,7 +33,8 @@ import {
   Terminal,
   Upload,
   X,
-  Info
+  Info,
+  Archive
 } from 'lucide-react';
 import { ChangedFile, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -97,6 +98,7 @@ interface ChangesSidebarProps {
   ) => Promise<void>;
   onOpenBranchModal: (repo: RepoSummary) => void;
   onOpenRepoInfo: (repo: RepoSummary) => void;
+  onOpenStash: (repo?: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
@@ -152,6 +154,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onRemoteAction,
   onOpenBranchModal,
   onOpenRepoInfo,
+  onOpenStash,
   onOpenBranchCompare,
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
@@ -529,6 +532,13 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             onClick={handleCollapseAll}
           >
             <SquareMinus size={14} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Stash changes / manage stashes..."
+            onClick={() => onOpenStash()}
+          >
+            <Archive size={14} />
           </button>
           <button
             className={`icon-btn ${onlyDirtyRepos ? 'active' : ''}`}
@@ -1628,6 +1638,17 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <Info size={14} /> Repository Details...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenStash(repo);
+            }}
+          >
+            <Archive size={14} /> Stash / Manage Stashes...
           </button>
 
           <button

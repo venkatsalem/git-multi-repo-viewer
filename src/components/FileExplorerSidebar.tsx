@@ -19,7 +19,8 @@ import {
   SquarePlus,
   Terminal,
   Upload,
-  Info
+  Info,
+  Archive
 } from 'lucide-react';
 import { FileEntry, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -62,6 +63,7 @@ interface FileExplorerSidebarProps {
   onRestoreSkipWorktreeRepo: (repo: RepoSummary) => Promise<void>;
   onOpenBranchModal: (repo: RepoSummary) => void;
   onOpenRepoInfo: (repo: RepoSummary) => void;
+  onOpenStash: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
 }
@@ -88,6 +90,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onRestoreSkipWorktreeRepo,
   onOpenBranchModal,
   onOpenRepoInfo,
+  onOpenStash,
   onOpenBranchCompare,
   onCompareWithBranch
 }) => {
@@ -628,6 +631,17 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             <Info size={14} /> Repository Details...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenStash(repo);
+            }}
+          >
+            <Archive size={14} /> Stash / Manage Stashes...
           </button>
 
           <button

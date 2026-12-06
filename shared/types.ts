@@ -302,3 +302,152 @@ export interface RepoDetails {
   highlights: RepoConfigEntry[];
   allConfig: RepoConfigEntry[];
 }
+
+/** Result of a git operation that reports failure as data (never throws for git errors). */
+export interface GitOpResult {
+  ok: boolean;
+  summary: string;
+  error?: string;
+  /** The operation stopped on merge conflicts (the working tree was changed). */
+  conflicts?: boolean;
+  /** Nothing was done because there was nothing to do. */
+  noop?: boolean;
+}
+
+// ---- Stash ---------------------------------------------------------------
+
+export interface StashEntry {
+  /** Position in the stash list (stash@{index}); shifts when others are dropped. */
+  index: number;
+  ref: string;
+  sha: string;
+  /** Message without the "WIP on <branch>:" prefix. */
+  message: string;
+  branch: string;
+  timestamp: number;
+}
+
+export interface StashPushOptions {
+  message?: string;
+  includeUntracked?: boolean;
+}
+
+/** Identifies a stash even if the list changed (e.g. in another window). */
+export interface StashRef {
+  index: number;
+  sha: string;
+}
+
+// ---- Tags ----------------------------------------------------------------
+
+export interface TagEntry {
+  name: string;
+  annotated: boolean;
+  /** SHA of the tag object (annotated) or of the commit (lightweight). */
+  objectSha: string;
+  /** SHA of the commit the tag points at. */
+  commitSha: string;
+  timestamp: number;
+  tagger?: string;
+  /** Tag message (annotated) or the commit subject (lightweight). */
+  subject: string;
+}
+
+export interface TagListResult {
+  tags: TagEntry[];
+  remotes: string[];
+  defaultRemote?: string;
+}
+
+export interface CreateTagRequest {
+  name: string;
+  /** Commit SHA or ref to tag; defaults to HEAD. */
+  target?: string;
+  /** Non-empty makes the tag annotated. */
+  message?: string;
+}
+
+// ---- Reset / revert --------------------------------------------------------
+
+export type ResetMode = 'soft' | 'mixed' | 'hard';
+
+export interface ResetPreview {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  branch: string;
+  detached: boolean;
+  upstream?: string;
+  headSha: string;
+  /** Commits that would no longer be on the branch. */
+  commitsDropped: number;
+  /** Of those, how many are already on the upstream (null: no upstream to compare). */
+  commitsDroppedPushed: number | null;
+  /** Commits that would be added to the branch (moving forward). */
+  commitsAdded: number;
+  /** Tracked files with staged or unstaged changes (a hard reset discards them). */
+  dirtyTrackedFiles: number;
+  dirtyTrackedSample: string[];
+}
+
+export interface RevertPreview {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  branch: string;
+  detached: boolean;
+  isMerge: boolean;
+  files: string[];
+}
+
+// ---- Amend -----------------------------------------------------------------
+
+export interface AmendInfo {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  /** Full commit message. */
+  message: string;
+  isMerge: boolean;
+  /** Remote-tracking branches that already contain HEAD. */
+  pushedTo: string[];
+  stagedFiles: string[];
+}
+
+export interface AmendRequest {
+  message?: string;
+  includeStaged: boolean;
+}
+
+// ---- File history / blame --------------------------------------------------
+
+export interface FileHistoryEntry {
+  sha: string;
+  shortSha: string;
+  author: string;
+  email: string;
+  dateIso: string;
+  timestamp: number;
+  subject: string;
+  refs: string[];
+  /** Path of the file in this commit (differs from the current one across renames). */
+  path: string;
+  oldPath?: string;
+  status: FileStatusCode;
+  /** Parent commit, for a diff against the previous version. */
+  parentSha?: string;
+}
+
+export interface BlameCommit {
+  author: string;
+  timestamp: number;
+  summary: string;
+  uncommitted: boolean;
+}
+
+export interface FileBlameResult {
+  commits: Record<string, BlameCommit>;
+  lines: { sha: string; content: string }[];
+  totalLines: number;
+  truncated: boolean;
+}
