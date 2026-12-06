@@ -61,6 +61,7 @@ import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
 import { TagsModal, TagTarget } from './components/TagsModal';
 import { AmendModal } from './components/AmendModal';
+import { FileHistoryModal } from './components/FileHistoryModal';
 import type { RepoActionContext } from './components/repoActionContext';
 import { resetBranchToCommit, revertCommitFlow } from './utils/commitActions';
 import { BatchBranchModal } from './components/BatchBranchModal';
@@ -236,6 +237,11 @@ export const App: React.FC = () => {
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
   const [amendTargetPath, setAmendTargetPath] = useState<string | null>(null);
+  const [fileHistoryTarget, setFileHistoryTarget] = useState<{
+    repoPath: string;
+    filePath: string;
+    tab: 'history' | 'blame';
+  } | null>(null);
   const [tagsTarget, setTagsTarget] = useState<{ repoPath: string; target: TagTarget | null } | null>(null);
   const [branchTargetRepo, setBranchTargetRepo] = useState<RepoSummary | null>(
     null
@@ -2221,6 +2227,9 @@ export const App: React.FC = () => {
               }
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
+              onOpenFileHistory={(repo, filePath, tab = 'history') =>
+                setFileHistoryTarget({ repoPath: repo.path, filePath, tab })
+              }
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2283,6 +2292,9 @@ export const App: React.FC = () => {
               onOpenStash={(repo) => setStashTargetPath(repo.path)}
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
+              onOpenFileHistory={(repo, filePath, tab = 'history') =>
+                setFileHistoryTarget({ repoPath: repo.path, filePath, tab })
+              }
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2506,6 +2518,32 @@ export const App: React.FC = () => {
           initialRepoPath={stashTargetPath}
           ctx={repoActionCtx}
           onClose={() => setStashTargetPath(null)}
+        />
+      )}
+
+      {fileHistoryTarget && orderedRepos.some((r) => r.path === fileHistoryTarget.repoPath) && (
+        <FileHistoryModal
+          key={`${fileHistoryTarget.repoPath}:${fileHistoryTarget.filePath}:${fileHistoryTarget.tab}`}
+          repo={orderedRepos.find((r) => r.path === fileHistoryTarget.repoPath)!}
+          filePath={fileHistoryTarget.filePath}
+          initialTab={fileHistoryTarget.tab}
+          onOpenDiff={(entry) => {
+            const repo = orderedRepos.find((r) => r.path === fileHistoryTarget.repoPath)!;
+            void navigateViewer(
+              {
+                mode: 'commit-diff',
+                repoName: repo.name,
+                repoPath: repo.path,
+                sha: entry.sha,
+                parentSha: entry.parentSha,
+                subject: entry.subject,
+                filePath: entry.path,
+                oldPath: entry.oldPath
+              },
+              () => setFileHistoryTarget(null)
+            );
+          }}
+          onClose={() => setFileHistoryTarget(null)}
         />
       )}
 

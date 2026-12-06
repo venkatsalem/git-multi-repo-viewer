@@ -35,6 +35,7 @@ import {
   X,
   Info,
   Archive,
+  History,
   PenLine,
   Tag
 } from 'lucide-react';
@@ -103,6 +104,7 @@ interface ChangesSidebarProps {
   onOpenStash: (repo?: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
   onAmendLastCommit: (repo: RepoSummary) => void;
+  onOpenFileHistory: (repo: RepoSummary, filePath: string, tab?: 'history' | 'blame') => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
@@ -161,6 +163,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenStash,
   onOpenTags,
   onAmendLastCommit,
+  onOpenFileHistory,
   onOpenBranchCompare,
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
@@ -1575,6 +1578,32 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           >
             Set as Compare Right (B)
           </button>
+
+          {!contextMenu.file.untracked && (
+            <>
+              <button
+                className="context-menu-item"
+                onClick={() => {
+                  const { repo, file } = contextMenu;
+                  setContextMenu(null);
+                  onOpenFileHistory(repo, file.oldPath ?? file.path, 'history');
+                }}
+              >
+                <History size={14} /> File History...
+              </button>
+
+              <button
+                className="context-menu-item"
+                onClick={() => {
+                  const { repo, file } = contextMenu;
+                  setContextMenu(null);
+                  onOpenFileHistory(repo, file.oldPath ?? file.path, 'blame');
+                }}
+              >
+                <History size={14} /> Blame...
+              </button>
+            </>
+          )}
 
           <button
             className="context-menu-item"

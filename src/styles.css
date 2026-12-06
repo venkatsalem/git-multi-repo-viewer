@@ -2210,3 +2210,45 @@ textarea.adv-input {
 .mini-btn.danger {
   color: var(--status-d);
 }
+
+/* Blame table */
+.blame-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-editor, ui-monospace, Consolas, monospace);
+  font-size: 0.8rem;
+}
+.blame-row {
+  display: grid;
+  grid-template-columns: 82px 130px 78px 48px 1fr;
+  gap: 8px;
+  padding: 0 8px;
+  cursor: pointer;
+  line-height: 1.55;
+}
+.blame-row.selected {
+  background: var(--bg-hover);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.blame-sha {
+  color: var(--accent);
+}
+.blame-author,
+.blame-date {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.blame-no {
+  color: var(--text-muted);
+  text-align: right;
+}
+.blame-code {
+  white-space: pre;
+  user-select: text;
+}

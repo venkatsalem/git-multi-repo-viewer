@@ -21,6 +21,7 @@ import {
   Upload,
   Info,
   Archive,
+  History,
   PenLine,
   Tag
 } from 'lucide-react';
@@ -68,6 +69,7 @@ interface FileExplorerSidebarProps {
   onOpenStash: (repo: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
   onAmendLastCommit: (repo: RepoSummary) => void;
+  onOpenFileHistory: (repo: RepoSummary, filePath: string, tab?: 'history' | 'blame') => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
 }
@@ -97,6 +99,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onOpenStash,
   onOpenTags,
   onAmendLastCommit,
+  onOpenFileHistory,
   onOpenBranchCompare,
   onCompareWithBranch
 }) => {
@@ -532,6 +535,28 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             Set as Compare Right (B)
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, filePath } = fileContextMenu;
+              setFileContextMenu(null);
+              onOpenFileHistory(repo, filePath, 'history');
+            }}
+          >
+            <History size={14} /> File History...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, filePath } = fileContextMenu;
+              setFileContextMenu(null);
+              onOpenFileHistory(repo, filePath, 'blame');
+            }}
+          >
+            <History size={14} /> Blame...
           </button>
 
           <button

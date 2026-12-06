@@ -2,7 +2,11 @@ import { GIT_READ_TIMEOUT_MS, assertSafeRef, runGit, runGitFull } from './gitSer
 import {
   AmendInfo,
   AmendRequest,
+  BlameCommit,
   CreateTagRequest,
+  FileBlameResult,
+  FileHistoryEntry,
+  FileStatusCode,
   GitOpResult,
   ResetMode,
   ResetPreview,
@@ -556,4 +560,114 @@ export async function amendCommit(repoPath: string, req: AmendRequest): Promise<
   } catch (err) {
     return fail(err, 'Amend failed');
   }
+}
+
+// ---------------------------------------------------------------------------
+// File history (git log --follow) and blame
+// ---------------------------------------------------------------------------
+
+const MAX_BLAME_LINES = 20000;
+
+function cleanFilePath(filePath: string): string {
+  if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) {
+    throw new Error('Invalid file path.');
+  }
+  return filePath;
+}
+
+function statusCode(c: string): FileStatusCode {
+  return c === 'A' || c === 'D' || c === 'R' || c === 'C' || c === 'M' ? c : 'M';
+}
+
+/** Commits that touched one file, following renames. Newest first. */
+export async function getFileHistory(
+  repoPath: string,
+  filePath: string,
+  limit = 300
+): Promise<FileHistoryEntry[]> {
+  const file = cleanFilePath(filePath);
+  const max = Math.min(Math.max(Math.floor(Number(limit)) || 300, 1), 2000);
+  const format = ['%x1e%H', '%h', '%an', '%ae', '%aI', '%at', '%P', '%D', '%s'].join('%x1f');
+  const out = await runGit(
+    repoPath,
+    ['log', '--follow', '-M', '--name-status', '-n', String(max), '--format=' + format, '--', file],
+    READ
+  );
+  const entries: FileHistoryEntry[] = [];
+  for (const chunk of out.split('\x1e')) {
+    if (!chunk.trim()) continue;
+    const nl = chunk.indexOf('\n');
+    const header = nl >= 0 ? chunk.slice(0, nl) : chunk;
+    const rest = nl >= 0 ? chunk.slice(nl + 1) : '';
+    const [sha, shortSha, author, email, dateIso, ts, parents, refs, ...subject] = header.split('\x1f');
+    if (!sha) continue;
+    const change = rest.split('\n').find((l) => l.trim() !== '') ?? '';
+    const cols = change.split('\t');
+    const code = statusCode((cols[0] ?? 'M')[0]);
+    const renamed = (code === 'R' || code === 'C') && cols.length >= 3;
+    entries.push({
+      sha,
+      shortSha,
+      author,
+      email,
+      dateIso,
+      timestamp: Number(ts) || 0,
+      subject: subject.join('\x1f'),
+      refs: refs ? refs.split(',').map((r) => r.trim()).filter(Boolean) : [],
+      path: renamed ? cols[2] : cols[1] ?? file,
+      oldPath: renamed ? cols[1] : undefined,
+      status: code,
+      parentSha: parents.trim().split(/\s+/)[0] || undefined
+    });
+  }
+  return entries;
+}
+
+const BLAME_HEADER = /^([0-9a-f]{40,64}) \d+ \d+(?: \d+)?$/;
+const ZERO_SHA = /^0+$/;
+
+/** Who last changed each line. Blames the working copy, or the file as of `rev`. */
+export async function getFileBlame(
+  repoPath: string,
+  filePath: string,
+  rev?: string
+): Promise<FileBlameResult> {
+  const file = cleanFilePath(filePath);
+  const args = ['blame', '--line-porcelain'];
+  if (rev) args.push(assertSafeRef(rev, 'revision'));
+  args.push('--', file);
+  const out = await runGit(repoPath, args, READ);
+  if (out.includes('\0')) throw new Error('This looks like a binary file; blame is only available for text files.');
+  const commits: Record<string, BlameCommit> = {};
+  const lines: { sha: string; content: string }[] = [];
+  let total = 0;
+  const src = out.split('\n');
+  let i = 0;
+  while (i < src.length) {
+    const m = BLAME_HEADER.exec(src[i]);
+    if (!m) {
+      i++;
+      continue;
+    }
+    const sha = m[1];
+    i++;
+    let author = '';
+    let time = 0;
+    let summary = '';
+    while (i < src.length && !src[i].startsWith('\t')) {
+      const l = src[i];
+      if (l.startsWith('author ')) author = l.slice(7);
+      else if (l.startsWith('author-time ')) time = Number(l.slice(12)) || 0;
+      else if (l.startsWith('summary ')) summary = l.slice(8);
+      i++;
+    }
+    const content = (src[i] ?? '\t').slice(1).replace(/\r$/, '');
+    i++;
+    total++;
+    if (!commits[sha]) {
+      commits[sha] = { author, timestamp: time, summary, uncommitted: ZERO_SHA.test(sha) };
+    }
+    if (lines.length < MAX_BLAME_LINES) lines.push({ sha, content });
+  }
+  return { commits, lines, totalLines: total, truncated: total > lines.length };
 }

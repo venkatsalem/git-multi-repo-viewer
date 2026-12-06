@@ -13,7 +13,9 @@ import {
   FileContentResult,
   FileChangedBroadcast,
   CreateTagRequest,
+  FileBlameResult,
   FileEntry,
+  FileHistoryEntry,
   FileStatResult,
   GitAvailability,
   GitOpResult,
@@ -139,6 +141,8 @@ export interface GitViewerApi {
     mode?: 'direct' | 'target-only',
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
+  fileHistory: (repoPath: string, filePath: string, limit?: number) => Promise<FileHistoryEntry[]>;
+  fileBlame: (repoPath: string, filePath: string, rev?: string) => Promise<FileBlameResult>;
   amendInfo: (repoPath: string) => Promise<AmendInfo>;
   amendCommit: (repoPath: string, req: AmendRequest) => Promise<GitOpResult>;
   resetPreview: (repoPath: string, sha: string) => Promise<ResetPreview>;
@@ -258,6 +262,10 @@ const api: GitViewerApi = {
       mode,
       baseBranch
     ),
+  fileHistory: (repoPath, filePath, limit) =>
+    ipcRenderer.invoke('git:fileHistory', repoPath, filePath, limit),
+  fileBlame: (repoPath, filePath, rev) =>
+    ipcRenderer.invoke('git:fileBlame', repoPath, filePath, rev),
   amendInfo: (repoPath) => ipcRenderer.invoke('git:amendInfo', repoPath),
   amendCommit: (repoPath, req) => ipcRenderer.invoke('git:amend', repoPath, req),
   resetPreview: (repoPath, sha) => ipcRenderer.invoke('git:resetPreview', repoPath, sha),

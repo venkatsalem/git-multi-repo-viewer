@@ -126,6 +126,8 @@ import {
   deleteRemoteTag,
   deleteTag,
   getAmendInfo,
+  getFileBlame,
+  getFileHistory,
   getResetPreview,
   getRevertPreview,
   listRemoteTags,
@@ -1173,6 +1175,14 @@ app.whenReady().then(() => {
     ) => {
       return compareBranches(repo, targetBranch, mode, baseBranch);
     }
+  );
+
+  // --- file history / blame ---
+  ipcMain.handle('git:fileHistory', async (e, repoPath: string, filePath: string, limit?: number) =>
+    getFileHistory(repoFor(e, repoPath), filePath, limit)
+  );
+  ipcMain.handle('git:fileBlame', async (e, repoPath: string, filePath: string, rev?: string) =>
+    getFileBlame(repoFor(e, repoPath), filePath, rev)
   );
 
   // --- amend ---
