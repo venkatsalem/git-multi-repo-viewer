@@ -32,7 +32,8 @@ import {
   SquarePlus,
   Terminal,
   Upload,
-  X
+  X,
+  Info
 } from 'lucide-react';
 import { ChangedFile, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -95,6 +96,7 @@ interface ChangesSidebarProps {
     action: 'fetch' | 'pull' | 'push'
   ) => Promise<void>;
   onOpenBranchModal: (repo: RepoSummary) => void;
+  onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
@@ -149,6 +151,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onRestoreSkipWorktreeRepo,
   onRemoteAction,
   onOpenBranchModal,
+  onOpenRepoInfo,
   onOpenBranchCompare,
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
@@ -792,6 +795,18 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                   >
                     <GitBranch size={10} />
                     {repo.branch}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Repository details (remote URL, user, email...)"
+                    style={{ padding: 2 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenRepoInfo(repo);
+                    }}
+                  >
+                    <Info size={12} />
                   </button>
                   <span style={{ flex: 1 }} />
                   {baselineChanged && (
@@ -1486,6 +1501,27 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             </button>
           )}
 
+          {contextMenu.file.path.includes('/') && (
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const { repo, file } = contextMenu;
+                const folder = file.path.slice(0, file.path.lastIndexOf('/') + 1);
+                setContextMenu(null);
+                void onIgnorePattern(
+                  repo,
+                  folder,
+                  'gitignore',
+                  file.untracked ? undefined : [folder.replace(/\/$/, '')]
+                );
+              }}
+            >
+              <FileX2 size={14} /> Add &ldquo;
+              {contextMenu.file.path.slice(0, contextMenu.file.path.lastIndexOf('/') + 1)}
+              &rdquo; to .gitignore
+            </button>
+          )}
+
           <div className="context-menu-divider" />
 
           <button
@@ -1581,6 +1617,17 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <GitBranch size={14} /> Switch / Manage Branches...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenRepoInfo(repo);
+            }}
+          >
+            <Info size={14} /> Repository Details...
           </button>
 
           <button

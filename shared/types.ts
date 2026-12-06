@@ -262,3 +262,43 @@ export interface RepoRefs {
   branches: string[];
   tags: string[];
 }
+
+export interface RepoConfigEntry {
+  key: string;
+  value: string;
+  /** Where the effective value comes from. */
+  scope: 'repository' | 'global' | 'system' | 'command' | 'included';
+  /** The config file (or "command line") that set it. */
+  origin: string;
+}
+
+export interface RepoRemoteInfo {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+}
+
+export interface RepoDetails {
+  path: string;
+  topLevel: string;
+  gitDir: string;
+  commonDir: string;
+  isBare: boolean;
+  branch: string;
+  upstream?: string;
+  defaultBranch?: string;
+  head?: { sha: string; subject: string; author: string; email: string; date: string };
+  remotes: RepoRemoteInfo[];
+  /** user.name / user.email as configured, with where each comes from. */
+  user: { name?: RepoConfigEntry; email?: RepoConfigEntry };
+  /** What a commit made here would be authored as (git var), or the error. */
+  authorIdent?: string;
+  committerIdent?: string;
+  identError?: string;
+  counts: { localBranches: number; remoteBranches: number; tags: number; stashes: number; worktrees: number };
+  lastFetchMs?: number;
+  sizeBytes?: number;
+  /** Notable settings first; secrets and URL credentials are redacted. */
+  highlights: RepoConfigEntry[];
+  allConfig: RepoConfigEntry[];
+}

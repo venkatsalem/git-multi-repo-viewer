@@ -18,7 +18,8 @@ import {
   SquareMinus,
   SquarePlus,
   Terminal,
-  Upload
+  Upload,
+  Info
 } from 'lucide-react';
 import { FileEntry, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -60,6 +61,7 @@ interface FileExplorerSidebarProps {
   ) => Promise<void>;
   onRestoreSkipWorktreeRepo: (repo: RepoSummary) => Promise<void>;
   onOpenBranchModal: (repo: RepoSummary) => void;
+  onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
 }
@@ -85,6 +87,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onRemoteAction,
   onRestoreSkipWorktreeRepo,
   onOpenBranchModal,
+  onOpenRepoInfo,
   onOpenBranchCompare,
   onCompareWithBranch
 }) => {
@@ -374,6 +377,18 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                   <GitBranch size={10} />
                   {repo.branch}
                 </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Repository details (remote URL, user, email...)"
+                  style={{ padding: 2 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenRepoInfo(repo);
+                  }}
+                >
+                  <Info size={12} />
+                </button>
                 <span style={{ flex: 1 }} />
                 {repo.behind > 0 && (
                   <span
@@ -602,6 +617,17 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             <GitBranch size={14} /> Switch / Manage Branches...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenRepoInfo(repo);
+            }}
+          >
+            <Info size={14} /> Repository Details...
           </button>
 
           <button

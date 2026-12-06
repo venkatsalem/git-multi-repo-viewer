@@ -21,6 +21,7 @@ import {
   PushTarget,
   RepoBatchResultItem,
   RepoBatchTarget,
+  RepoDetails,
   RepoRefs,
   RepoSummary,
   SaveFileRequest,
@@ -90,6 +91,7 @@ export interface GitViewerApi {
     options: SyncRepoOptions
   ) => Promise<RepoBatchResultItem[]>;
   getRepoBranches: (repoPath: string) => Promise<BranchListResult>;
+  getRepoDetails: (repoPath: string) => Promise<RepoDetails>;
   checkoutBranch: (
     repoPath: string,
     targetBranch: string,
@@ -200,6 +202,8 @@ const api: GitViewerApi = {
     ipcRenderer.invoke('git:syncRepositories', repos, options),
   getRepoBranches: (repoPath) =>
     ipcRenderer.invoke('git:getRepoBranches', repoPath),
+  getRepoDetails: (repoPath) =>
+    ipcRenderer.invoke('git:getRepoDetails', repoPath),
   checkoutBranch: (repoPath, targetBranch, options) =>
     ipcRenderer.invoke('git:checkoutBranch', repoPath, targetBranch, options),
   checkoutBranchAcrossRepos: (repos, targetBranch, createIfMissing) =>

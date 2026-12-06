@@ -1945,3 +1945,119 @@ textarea {
   justify-content: flex-end;
   gap: 6px;
 }
+
+/* Repository details popup */
+.repo-info-modal {
+  max-width: 680px;
+  width: 92vw;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 86vh;
+}
+.repo-info-body {
+  padding: 8px 16px 12px;
+  overflow-y: auto;
+  min-height: 120px;
+}
+.repo-info-body section {
+  margin-top: 10px;
+}
+.repo-info-body h4 {
+  margin: 0 0 4px;
+  font-size: 0.77rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+.repo-info-row {
+  display: grid;
+  grid-template-columns: 170px 1fr 22px;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 0;
+  font-size: 0.846rem;
+}
+.repo-info-label {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.repo-info-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.repo-info-note,
+.repo-info-empty {
+  color: var(--text-muted);
+}
+.repo-info-copy {
+  opacity: 0.5;
+}
+.repo-info-row:hover .repo-info-copy {
+  opacity: 1;
+}
+.repo-info-warn {
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--status-d);
+}
+.repo-info-empty-line {
+  font-size: 0.846rem;
+  color: var(--text-muted);
+  padding: 2px 0;
+}
+.repo-info-all {
+  margin-top: 12px;
+  font-size: 0.846rem;
+}
+.repo-info-all summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.repo-info-config {
+  margin-top: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.repo-info-config-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.45fr) 1fr 90px;
+  gap: 8px;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.77rem;
+}
+.repo-info-config-key {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.repo-info-config-val {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.repo-info-config-scope {
+  color: var(--text-muted);
+  text-align: right;
+}
+.repo-info-foot {
+  margin-top: 8px;
+  font-size: 0.77rem;
+  color: var(--text-muted);
+}
+.repo-info-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}

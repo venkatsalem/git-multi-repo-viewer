@@ -57,6 +57,7 @@ import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
 import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
 import { RepoBranchModal } from './components/RepoBranchModal';
+import { RepoInfoModal } from './components/RepoInfoModal';
 import { BatchBranchModal } from './components/BatchBranchModal';
 import {
   CompareSetupModal,
@@ -227,6 +228,7 @@ export const App: React.FC = () => {
   const [isFetchingAll, setIsFetchingAll] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
+  const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [branchTargetRepo, setBranchTargetRepo] = useState<RepoSummary | null>(
     null
   );
@@ -2188,6 +2190,7 @@ export const App: React.FC = () => {
               onRestoreSkipWorktreeRepo={handleRestoreSkipWorktreeRepo}
               onRemoteAction={handleRemoteAction}
               onOpenBranchModal={setBranchTargetRepo}
+              onOpenRepoInfo={setInfoTargetRepo}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2246,6 +2249,7 @@ export const App: React.FC = () => {
               onRemoteAction={handleRemoteAction}
               onRestoreSkipWorktreeRepo={handleRestoreSkipWorktreeRepo}
               onOpenBranchModal={setBranchTargetRepo}
+              onOpenRepoInfo={setInfoTargetRepo}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2445,6 +2449,10 @@ export const App: React.FC = () => {
           onRunSync={handleRunSyncRepositories}
           onClose={() => setUpdateModalOpen(false)}
         />
+      )}
+
+      {infoTargetRepo && (
+        <RepoInfoModal repo={infoTargetRepo} onClose={() => setInfoTargetRepo(null)} />
       )}
 
       {branchTargetRepo && (

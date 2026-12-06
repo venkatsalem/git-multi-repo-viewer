@@ -26,7 +26,10 @@ import {
   PushTarget,
   RepoBatchResultItem,
   RepoBatchTarget,
+  RepoConfigEntry,
+  RepoDetails,
   RepoRefs,
+  RepoRemoteInfo,
   RepoSummary,
   SyncRepoOptions,
   ReadOnlyReason,
@@ -2056,5 +2059,212 @@ export async function compareBranches(
     targetBranch: cleanTarget,
     commitsOnTarget,
     changedFiles
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// Repository details (read-only)
+// ---------------------------------------------------------------------------
+
+/** Hides passwords/tokens embedded in URLs so the details can be shown or copied. */
+export function redactUrl(value: string): string {
+  return value.replace(
+    /\b([a-z][a-z0-9+.-]*:\/\/)([^\/\s@]+)@/gi,
+    (_m, scheme: string, userinfo: string) => {
+      const colon = userinfo.indexOf(':');
+      if (colon >= 0) return `${scheme}${userinfo.slice(0, colon)}:***@`;
+      const looksLikeToken =
+        /^(gh[pousr]_|github_pat_|glpat-|xox[bap]-|AKIA)/i.test(userinfo) ||
+        userinfo.length > 30;
+      return looksLikeToken ? `${scheme}***@` : `${scheme}${userinfo}@`;
+    }
+  );
+}
+
+const SECRET_KEY_RE = /(token|password|passwd|secret|apikey|api-key|extraheader)/i;
+
+function redactConfigValue(key: string, value: string): string {
+  if (SECRET_KEY_RE.test(key) && value) return '***';
+  return redactUrl(value);
+}
+
+function classifyConfigOrigin(
+  origin: string,
+  commonDir: string,
+  repoPath: string
+): { scope: RepoConfigEntry['scope']; origin: string } {
+  if (origin.startsWith('command line')) return { scope: 'command', origin: 'command line' };
+  // Git prints the repo's own config relative to the working folder.
+  const file = path.resolve(repoPath, origin.replace(/^file:/, ''));
+  const norm = (p: string) => {
+    const n = path.resolve(p).replace(/\\/g, '/');
+    return process.platform === 'win32' || process.platform === 'darwin' ? n.toLowerCase() : n;
+  };
+  const n = norm(file);
+  if (n === norm(path.join(commonDir, 'config')) || n === norm(path.join(commonDir, 'config.worktree'))) {
+    return { scope: 'repository', origin: file };
+  }
+  const home = norm(os.homedir());
+  if (n === `${home}/.gitconfig` || n.startsWith(`${home}/.config/git/`)) {
+    return { scope: 'global', origin: file };
+  }
+  if (/\/etc\/gitconfig$|\/programdata\/git\/config$|\/git\/config$/.test(n) && !n.startsWith(home)) {
+    return { scope: 'system', origin: file };
+  }
+  return { scope: 'included', origin: file };
+}
+
+/** Effective config (last value wins) with the file each value comes from. */
+async function readEffectiveConfig(
+  repoPath: string,
+  commonDir: string
+): Promise<RepoConfigEntry[]> {
+  let out = '';
+  try {
+    out = await runGit(repoPath, ['config', '--show-origin', '-z', '--list']);
+  } catch {
+    return [];
+  }
+  const parts = out.split('\0');
+  const byKey = new Map<string, RepoConfigEntry>();
+  // Output is: origin NUL key NL value NUL, repeated.
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const origin = parts[i];
+    const entry = parts[i + 1];
+    if (!origin || !entry) continue;
+    const nl = entry.indexOf('\n');
+    const key = nl >= 0 ? entry.slice(0, nl) : entry;
+    const value = nl >= 0 ? entry.slice(nl + 1) : '';
+    // Entries from "command line" are flags this app passes to git itself.
+    if (origin.startsWith('command line')) continue;
+    const { scope, origin: shown } = classifyConfigOrigin(origin, commonDir, repoPath);
+    const multi = /^(remote\.[^.]+\.(fetch|push)|url\..*\.insteadof|credential\.helper|include\.path)$/i.test(key);
+    const mapKey = multi ? `${key}\0${value}` : key;
+    byKey.set(mapKey, {
+      key,
+      value: redactConfigValue(key, value),
+      scope,
+      origin: shown
+    });
+  }
+  return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+const HIGHLIGHT_KEYS = [
+  'user.name', 'user.email', 'user.signingkey', 'commit.gpgsign', 'tag.gpgsign',
+  'gpg.format', 'core.autocrlf', 'core.eol', 'core.filemode', 'core.ignorecase',
+  'core.longpaths', 'core.symlinks', 'core.hookspath', 'core.editor',
+  'init.defaultbranch', 'pull.rebase', 'pull.ff', 'push.default',
+  'push.autosetupremote', 'fetch.prune', 'credential.helper', 'http.proxy',
+  'http.sslverify', 'commit.template'
+];
+
+export async function getRepoDetails(repoPath: string): Promise<RepoDetails> {
+  const line = async (args: string[]): Promise<string> =>
+    (await runGit(repoPath, args).catch(() => '')).trim();
+
+  const [topLevel, gitDirRaw, commonDirRaw, isBareRaw, branchRaw] = await Promise.all([
+    line(['rev-parse', '--show-toplevel']),
+    line(['rev-parse', '--absolute-git-dir']),
+    line(['rev-parse', '--path-format=absolute', '--git-common-dir']),
+    line(['rev-parse', '--is-bare-repository']),
+    line(['rev-parse', '--abbrev-ref', 'HEAD'])
+  ]);
+  const gitDir = gitDirRaw || path.join(repoPath, '.git');
+  const commonDir = commonDirRaw || gitDir;
+
+  const [
+    upstream, defaultBranchRaw, headRaw, remoteVRaw, configList,
+    localRefs, remoteRefs, tagRefs, stashList, worktrees, objects, authorIdent, committerIdent
+  ] = await Promise.all([
+    line(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
+    line(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']),
+    line(['log', '-1', '--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%s']),
+    line(['remote', '-v']),
+    readEffectiveConfig(repoPath, commonDir),
+    line(['for-each-ref', '--format=x', 'refs/heads']),
+    line(['for-each-ref', '--format=%(refname)', 'refs/remotes']),
+    line(['for-each-ref', '--format=x', 'refs/tags']),
+    line(['stash', 'list']),
+    line(['worktree', 'list', '--porcelain']),
+    line(['count-objects', '-v']),
+    runGit(repoPath, ['var', 'GIT_AUTHOR_IDENT']).then((s) => s.trim(), (e: Error) => e),
+    runGit(repoPath, ['var', 'GIT_COMMITTER_IDENT']).then((s) => s.trim(), (e: Error) => e)
+  ]);
+
+  const stripIdentDate = (v: string | Error): string | undefined =>
+    typeof v === 'string' ? v.replace(/\s+\d+\s+[+-]\d{4}$/, '') : undefined;
+  const identErr = [authorIdent, committerIdent].find((v): v is Error => v instanceof Error);
+
+  const remoteMap = new Map<string, RepoRemoteInfo>();
+  for (const l of remoteVRaw.split(/\r?\n/)) {
+    const m = /^(\S+)\s+(\S+)\s+\((fetch|push)\)$/.exec(l.trim());
+    if (!m) continue;
+    const r = remoteMap.get(m[1]) ?? { name: m[1], fetchUrl: '', pushUrl: '' };
+    if (m[3] === 'fetch') r.fetchUrl = redactUrl(m[2]);
+    else r.pushUrl = redactUrl(m[2]);
+    remoteMap.set(m[1], r);
+  }
+
+  const [sha, author, email, date, ...subjectParts] = headRaw.split('\x1f');
+  const find = (key: string) => configList.find((c) => c.key.toLowerCase() === key);
+  const byKeyHighlight = new Map(configList.map((c) => [c.key.toLowerCase(), c]));
+  const highlights: RepoConfigEntry[] = [];
+  for (const k of HIGHLIGHT_KEYS) {
+    const e = byKeyHighlight.get(k);
+    if (e) highlights.push(e);
+  }
+  for (const e of configList) {
+    if (/^url\..*\.insteadof$/i.test(e.key) || /^branch\.[^.]+\.(remote|merge)$/i.test(e.key)) {
+      if (!highlights.includes(e) && (e.key.toLowerCase().startsWith('url.') || e.key.toLowerCase().startsWith(`branch.${branchRaw.toLowerCase()}.`))) {
+        highlights.push(e);
+      }
+    }
+  }
+
+  let sizeBytes: number | undefined;
+  const sizes = [...objects.matchAll(/^(size|size-pack|size-garbage):\s*(\d+)/gm)];
+  if (sizes.length > 0) sizeBytes = sizes.reduce((sum, m) => sum + Number(m[2]) * 1024, 0);
+
+  let lastFetchMs: number | undefined;
+  try {
+    lastFetchMs = (await fs.stat(path.join(commonDir, 'FETCH_HEAD'))).mtimeMs;
+  } catch {
+    // never fetched
+  }
+
+  return {
+    path: repoPath,
+    topLevel: topLevel || repoPath,
+    gitDir,
+    commonDir,
+    isBare: isBareRaw === 'true',
+    branch: branchRaw || 'unknown',
+    upstream: upstream || undefined,
+    defaultBranch: defaultBranchRaw ? defaultBranchRaw.replace(/^origin\//, '') : undefined,
+    head: sha
+      ? { sha, subject: subjectParts.join('\x1f'), author, email, date }
+      : undefined,
+    remotes: [...remoteMap.values()],
+    user: { name: find('user.name'), email: find('user.email') },
+    authorIdent: stripIdentDate(authorIdent),
+    committerIdent: stripIdentDate(committerIdent),
+    identError: identErr
+      ? 'Git has no author identity for this repository (user.name / user.email are not set).'
+      : undefined,
+    counts: {
+      localBranches: localRefs ? localRefs.split(/\r?\n/).length : 0,
+      remoteBranches: remoteRefs
+        ? remoteRefs.split(/\r?\n/).filter((r) => !r.endsWith('/HEAD')).length
+        : 0,
+      tags: tagRefs ? tagRefs.split(/\r?\n/).length : 0,
+      stashes: stashList ? stashList.split(/\r?\n/).length : 0,
+      worktrees: Math.max(1, (worktrees.match(/^worktree /gm) ?? []).length)
+    },
+    lastFetchMs,
+    sizeBytes,
+    highlights,
+    allConfig: configList
   };
 }

@@ -103,6 +103,7 @@ import {
   getCommitFiles,
   getDiffContent,
   getRepoBranches,
+  getRepoDetails,
   getRepoCommits,
   getRepoRefs,
   getSkipWorktreeFiles,
@@ -1060,6 +1061,11 @@ app.whenReady().then(() => {
 
   ipcMain.handle('git:getRepoBranches', async (_e, repoPath: string) => {
     return getRepoBranches(repoPath);
+  });
+
+  ipcMain.handle('git:getRepoDetails', async (_e, repoPath: string) => {
+    if (typeof repoPath !== 'string' || !repoPath) throw new Error('Invalid repository path');
+    return getRepoDetails(repoPath);
   });
 
   ipcMain.handle(
