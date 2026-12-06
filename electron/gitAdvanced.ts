@@ -2,6 +2,9 @@ import { GIT_READ_TIMEOUT_MS, assertSafeRef, runGit, runGitFull } from './gitSer
 import {
   CreateTagRequest,
   GitOpResult,
+  ResetMode,
+  ResetPreview,
+  RevertPreview,
   StashEntry,
   StashPushOptions,
   StashRef,
@@ -326,5 +329,164 @@ export async function deleteRemoteTag(
     return { ok: true, summary: `Deleted tag ${clean} on ${remoteName}.` };
   } catch (err) {
     return fail(err, 'Could not delete the remote tag');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reset / revert
+// ---------------------------------------------------------------------------
+
+async function resolveCommit(repoPath: string, ref: string): Promise<string> {
+  const clean = assertSafeRef(ref, 'commit');
+  try {
+    return (await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `${clean}^{commit}`], READ)).trim();
+  } catch {
+    throw new Error(`"${clean}" is not a commit in this repository.`);
+  }
+}
+
+async function currentBranch(repoPath: string): Promise<{ branch: string; detached: boolean; headSha: string }> {
+  let headSha = '';
+  try {
+    headSha = (await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], READ)).trim();
+  } catch {
+    throw new Error('This repository has no commits yet.');
+  }
+  const abbrev = (await runGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'], READ)).trim();
+  return { branch: abbrev === 'HEAD' ? '(detached HEAD)' : abbrev, detached: abbrev === 'HEAD', headSha };
+}
+
+async function countRevs(repoPath: string, args: string[]): Promise<number> {
+  return Number((await runGit(repoPath, ['rev-list', '--count', ...args], READ)).trim()) || 0;
+}
+
+/** Tracked files with staged or unstaged changes (a hard reset throws these away). */
+async function dirtyTracked(repoPath: string): Promise<string[]> {
+  const out = await runGit(repoPath, ['diff', '--name-only', '-z', 'HEAD', '--'], READ);
+  return out.split('\0').filter(Boolean);
+}
+
+export async function getResetPreview(repoPath: string, target: string): Promise<ResetPreview> {
+  const sha = await resolveCommit(repoPath, target);
+  const { branch, detached, headSha } = await currentBranch(repoPath);
+  const subject = (await runGit(repoPath, ['log', '-1', '--format=%s', sha, '--'], READ)).trim();
+  const upstream =
+    (await runGit(repoPath, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], READ).catch(() => '')).trim() ||
+    undefined;
+  const [commitsDropped, commitsAdded, unpushedDropped, dirty] = await Promise.all([
+    countRevs(repoPath, [`${sha}..HEAD`]),
+    countRevs(repoPath, [`HEAD..${sha}`]),
+    upstream && !detached ? countRevs(repoPath, [`${sha}..HEAD`, '--not', '@{u}']) : Promise.resolve(null),
+    dirtyTracked(repoPath)
+  ]);
+  return {
+    sha,
+    shortSha: sha.slice(0, 7),
+    subject,
+    branch,
+    detached,
+    upstream,
+    headSha,
+    commitsDropped,
+    commitsDroppedPushed: unpushedDropped === null ? null : Math.max(0, commitsDropped - unpushedDropped),
+    commitsAdded,
+    dirtyTrackedFiles: dirty.length,
+    dirtyTrackedSample: dirty.slice(0, 6)
+  };
+}
+
+export async function resetBranch(
+  repoPath: string,
+  target: string,
+  mode: ResetMode
+): Promise<GitOpResult> {
+  try {
+    if (mode !== 'soft' && mode !== 'mixed' && mode !== 'hard') {
+      throw new Error(`Unknown reset mode: "${String(mode)}"`);
+    }
+    const sha = await resolveCommit(repoPath, target);
+    const { branch, headSha } = await currentBranch(repoPath);
+    await runGit(repoPath, ['reset', `--${mode}`, sha, '--']);
+    return {
+      ok: true,
+      summary:
+        `Reset ${branch} to ${sha.slice(0, 7)} (${mode}). ` +
+        (headSha === sha ? '' : `Previous tip was ${headSha.slice(0, 7)} (git reflog can bring it back).`)
+    };
+  } catch (err) {
+    return fail(err, 'Reset failed');
+  }
+}
+
+async function commitParents(repoPath: string, sha: string): Promise<number> {
+  const out = (await runGit(repoPath, ['rev-list', '--parents', '-n', '1', sha, '--'], READ)).trim();
+  return Math.max(0, out.split(/\s+/).length - 1);
+}
+
+export async function getRevertPreview(repoPath: string, target: string): Promise<RevertPreview> {
+  const sha = await resolveCommit(repoPath, target);
+  const { branch, detached } = await currentBranch(repoPath);
+  const subject = (await runGit(repoPath, ['log', '-1', '--format=%s', sha, '--'], READ)).trim();
+  const parents = await commitParents(repoPath, sha);
+  const filesOut = await runGit(
+    repoPath,
+    ['diff-tree', '--root', '--no-commit-id', '--name-only', '-r', '-z', ...(parents > 1 ? ['-m', '--first-parent'] : []), sha],
+    READ
+  );
+  const files = filesOut.split('\0').filter(Boolean);
+  const dirty = await dirtyTracked(repoPath);
+  return {
+    sha,
+    shortSha: sha.slice(0, 7),
+    subject,
+    branch,
+    detached,
+    isMerge: parents > 1,
+    fileCount: files.length,
+    files: files.slice(0, 10),
+    dirtyTrackedFiles: dirty.length
+  };
+}
+
+/**
+ * Creates a commit undoing `target`. If it conflicts with later changes the
+ * revert is aborted again, so the repository never stays half-reverted.
+ */
+export async function revertCommit(repoPath: string, target: string): Promise<GitOpResult> {
+  try {
+    const sha = await resolveCommit(repoPath, target);
+    const parents = await commitParents(repoPath, sha);
+    const args = ['revert', '--no-edit'];
+    if (parents > 1) args.push('-m', '1');
+    args.push(sha);
+    try {
+      await runGit(repoPath, args);
+    } catch (err) {
+      const text = gitErrorText(err);
+      let started = false;
+      try {
+        await runGit(repoPath, ['rev-parse', '-q', '--verify', 'REVERT_HEAD'], READ);
+        started = true;
+      } catch {
+        started = false;
+      }
+      if (!started) throw err;
+      const conflicted = (
+        await runGit(repoPath, ['diff', '--name-only', '--diff-filter=U', '-z'], READ).catch(() => '')
+      )
+        .split('\0')
+        .filter(Boolean);
+      await runGit(repoPath, ['revert', '--abort']);
+      return {
+        ok: false,
+        conflicts: true,
+        summary: `Reverting ${sha.slice(0, 7)} conflicts with later changes, so it was cancelled and nothing was changed.`,
+        error: conflicted.length > 0 ? `Conflicting files: ${conflicted.slice(0, 8).join(', ')}` : text
+      };
+    }
+    const head = (await runGit(repoPath, ['rev-parse', '--short', 'HEAD'], READ)).trim();
+    return { ok: true, summary: `Reverted ${sha.slice(0, 7)} in new commit ${head}.` };
+  } catch (err) {
+    return fail(err, 'Revert failed');
   }
 }

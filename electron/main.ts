@@ -124,10 +124,14 @@ import {
   createTag,
   deleteRemoteTag,
   deleteTag,
+  getResetPreview,
+  getRevertPreview,
   listRemoteTags,
   listStashes,
   listTags,
   pushTag,
+  resetBranch,
+  revertCommit,
   stashApply,
   stashDrop,
   stashPop,
@@ -142,6 +146,7 @@ import {
   RepoBatchTarget,
   CreateTagRequest,
   RepoSummary,
+  ResetMode,
   StashPushOptions,
   StashRef,
   MessageBoxRequest,
@@ -220,7 +225,7 @@ interface AskOptions {
 
 type E2EGlobals = typeof globalThis & {
   __gsDialogQueue?: number[];
-  __gsDialogLog?: { message: string; buttons: string[]; answer: number }[];
+  __gsDialogLog?: { message: string; detail?: string; buttons: string[]; answer: number }[];
 };
 
 /** Test hook: answers come from a queue driven over the main-process inspector. */
@@ -229,7 +234,12 @@ function e2eAnswer(opts: AskOptions): number {
   const queued = g.__gsDialogQueue?.shift();
   const answer =
     typeof queued === 'number' ? queued : opts.cancelId ?? opts.buttons.length - 1;
-  (g.__gsDialogLog ??= []).push({ message: opts.message, buttons: opts.buttons, answer });
+  (g.__gsDialogLog ??= []).push({
+    message: opts.message,
+    detail: opts.detail,
+    buttons: opts.buttons,
+    answer
+  });
   return answer;
 }
 
@@ -1160,6 +1170,20 @@ app.whenReady().then(() => {
     ) => {
       return compareBranches(repo, targetBranch, mode, baseBranch);
     }
+  );
+
+  // --- reset / revert ---
+  ipcMain.handle('git:resetPreview', async (e, repoPath: string, sha: string) =>
+    getResetPreview(repoFor(e, repoPath), sha)
+  );
+  ipcMain.handle('git:reset', async (e, repoPath: string, sha: string, mode: ResetMode) =>
+    resetBranch(repoFor(e, repoPath), sha, mode)
+  );
+  ipcMain.handle('git:revertPreview', async (e, repoPath: string, sha: string) =>
+    getRevertPreview(repoFor(e, repoPath), sha)
+  );
+  ipcMain.handle('git:revert', async (e, repoPath: string, sha: string) =>
+    revertCommit(repoFor(e, repoPath), sha)
   );
 
   // --- tags ---

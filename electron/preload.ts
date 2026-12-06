@@ -26,6 +26,9 @@ import {
   RepoDetails,
   RepoRefs,
   RepoSummary,
+  ResetMode,
+  ResetPreview,
+  RevertPreview,
   SaveFileRequest,
   SaveFileResult,
   StashEntry,
@@ -134,6 +137,10 @@ export interface GitViewerApi {
     mode?: 'direct' | 'target-only',
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
+  resetPreview: (repoPath: string, sha: string) => Promise<ResetPreview>;
+  resetBranch: (repoPath: string, sha: string, mode: ResetMode) => Promise<GitOpResult>;
+  revertPreview: (repoPath: string, sha: string) => Promise<RevertPreview>;
+  revertCommit: (repoPath: string, sha: string) => Promise<GitOpResult>;
   tagList: (repoPath: string) => Promise<TagListResult>;
   tagListRemote: (repoPath: string, remote: string) => Promise<Record<string, string>>;
   tagCreate: (repoPath: string, req: CreateTagRequest) => Promise<GitOpResult>;
@@ -247,6 +254,10 @@ const api: GitViewerApi = {
       mode,
       baseBranch
     ),
+  resetPreview: (repoPath, sha) => ipcRenderer.invoke('git:resetPreview', repoPath, sha),
+  resetBranch: (repoPath, sha, mode) => ipcRenderer.invoke('git:reset', repoPath, sha, mode),
+  revertPreview: (repoPath, sha) => ipcRenderer.invoke('git:revertPreview', repoPath, sha),
+  revertCommit: (repoPath, sha) => ipcRenderer.invoke('git:revert', repoPath, sha),
   tagList: (repoPath) => ipcRenderer.invoke('tag:list', repoPath),
   tagListRemote: (repoPath, remote) => ipcRenderer.invoke('tag:remote', repoPath, remote),
   tagCreate: (repoPath, req) => ipcRenderer.invoke('tag:create', repoPath, req),

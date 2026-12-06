@@ -8,10 +8,12 @@ import {
   GitCommitHorizontal,
   List,
   Search,
+  RotateCcw,
   Square,
   SquareMinus,
   SquarePlus,
   Tag,
+  Undo2,
   Upload
 } from 'lucide-react';
 import {
@@ -20,7 +22,8 @@ import {
   CommitInfo,
   PushResultItem,
   PushTarget,
-  RepoSummary
+  RepoSummary,
+  ResetMode
 } from '../../shared/types';
 import {
   getTreeDirKeys,
@@ -53,6 +56,8 @@ interface CommitExplorerSidebarProps {
   onCompareWithA: (repoPath: string, filePath: string, ref: string) => void;
   onCompareWithB: (repoPath: string, filePath: string, ref: string) => void;
   onCreateTagAt: (commit: CommitInfo) => void;
+  onRevertCommit: (commit: CommitInfo) => void;
+  onResetToCommit: (commit: CommitInfo, mode: ResetMode) => void;
 }
 
 type CommitFilterMode = 'all' | 'unpushed' | 'baseline';
@@ -202,7 +207,9 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   onGetFileFromRef,
   onCompareWithA,
   onCompareWithB,
-  onCreateTagAt
+  onCreateTagAt,
+  onRevertCommit,
+  onResetToCommit
 }) => {
   const [selectedRepoId, setSelectedRepoId] = useState<string>('ALL');
   const [selectedBranchRef, setSelectedBranchRef] = useState<string>('');
@@ -1001,6 +1008,35 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           >
             <Tag size={14} /> Create Tag Here...
           </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const c = commitMenu.commit;
+              setCommitMenu(null);
+              onRevertCommit(c);
+            }}
+          >
+            <Undo2 size={14} /> Revert This Commit...
+          </button>
+
+          {(['soft', 'mixed', 'hard'] as ResetMode[]).map((mode) => (
+            <button
+              key={mode}
+              className={`context-menu-item${mode === 'hard' ? ' danger' : ''}`}
+              onClick={() => {
+                const c = commitMenu.commit;
+                setCommitMenu(null);
+                onResetToCommit(c, mode);
+              }}
+            >
+              <RotateCcw size={14} /> Reset{' '}
+              {repos.find((r) => r.id === commitMenu.commit.repoId)?.branch ?? 'Branch'} to Here (
+              {mode})...
+            </button>
+          ))}
 
           <div className="context-menu-divider" />
 

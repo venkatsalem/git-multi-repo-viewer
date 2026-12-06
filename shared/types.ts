@@ -397,7 +397,10 @@ export interface RevertPreview {
   branch: string;
   detached: boolean;
   isMerge: boolean;
+  fileCount: number;
+  /** First few files the commit touched. */
   files: string[];
+  dirtyTrackedFiles: number;
 }
 
 // ---- Amend -----------------------------------------------------------------

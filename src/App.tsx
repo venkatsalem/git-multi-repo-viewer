@@ -61,6 +61,7 @@ import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
 import { TagsModal, TagTarget } from './components/TagsModal';
 import type { RepoActionContext } from './components/repoActionContext';
+import { resetBranchToCommit, revertCommitFlow } from './utils/commitActions';
 import { BatchBranchModal } from './components/BatchBranchModal';
 import {
   CompareSetupModal,
@@ -2323,6 +2324,8 @@ export const App: React.FC = () => {
               onCherryPickCommits={handleCherryPickCommits}
               onPushCommits={handlePushCommits}
               onGetFileFromRef={handleGetFileFromRef}
+              onRevertCommit={(c) => void revertCommitFlow(repoActionCtx, c)}
+              onResetToCommit={(c, mode) => void resetBranchToCommit(repoActionCtx, c, mode)}
               onCreateTagAt={(c) =>
                 setTagsTarget({
                   repoPath: c.repoPath,
