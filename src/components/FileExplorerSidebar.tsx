@@ -20,7 +20,8 @@ import {
   Terminal,
   Upload,
   Info,
-  Archive
+  Archive,
+  Tag
 } from 'lucide-react';
 import { FileEntry, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -64,6 +65,7 @@ interface FileExplorerSidebarProps {
   onOpenBranchModal: (repo: RepoSummary) => void;
   onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenStash: (repo: RepoSummary) => void;
+  onOpenTags: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
 }
@@ -91,6 +93,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onOpenBranchModal,
   onOpenRepoInfo,
   onOpenStash,
+  onOpenTags,
   onOpenBranchCompare,
   onCompareWithBranch
 }) => {
@@ -642,6 +645,17 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             <Archive size={14} /> Stash / Manage Stashes...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenTags(repo);
+            }}
+          >
+            <Tag size={14} /> Tags...
           </button>
 
           <button

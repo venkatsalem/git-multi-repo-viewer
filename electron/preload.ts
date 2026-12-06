@@ -10,6 +10,7 @@ import {
   DiffContentResult,
   FileContentResult,
   FileChangedBroadcast,
+  CreateTagRequest,
   FileEntry,
   FileStatResult,
   GitAvailability,
@@ -31,6 +32,7 @@ import {
   StashPushOptions,
   StashRef,
   SyncRepoOptions,
+  TagListResult,
   WorkspaceScanResult
 } from '../shared/types';
 
@@ -132,6 +134,12 @@ export interface GitViewerApi {
     mode?: 'direct' | 'target-only',
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
+  tagList: (repoPath: string) => Promise<TagListResult>;
+  tagListRemote: (repoPath: string, remote: string) => Promise<Record<string, string>>;
+  tagCreate: (repoPath: string, req: CreateTagRequest) => Promise<GitOpResult>;
+  tagDelete: (repoPath: string, name: string) => Promise<GitOpResult>;
+  tagPush: (repoPath: string, remote: string, name: string) => Promise<GitOpResult>;
+  tagDeleteRemote: (repoPath: string, remote: string, name: string) => Promise<GitOpResult>;
   stashList: (repoPath: string) => Promise<StashEntry[]>;
   stashPush: (repoPath: string, options?: StashPushOptions) => Promise<GitOpResult>;
   stashApply: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
@@ -239,6 +247,13 @@ const api: GitViewerApi = {
       mode,
       baseBranch
     ),
+  tagList: (repoPath) => ipcRenderer.invoke('tag:list', repoPath),
+  tagListRemote: (repoPath, remote) => ipcRenderer.invoke('tag:remote', repoPath, remote),
+  tagCreate: (repoPath, req) => ipcRenderer.invoke('tag:create', repoPath, req),
+  tagDelete: (repoPath, name) => ipcRenderer.invoke('tag:delete', repoPath, name),
+  tagPush: (repoPath, remote, name) => ipcRenderer.invoke('tag:push', repoPath, remote, name),
+  tagDeleteRemote: (repoPath, remote, name) =>
+    ipcRenderer.invoke('tag:deleteRemote', repoPath, remote, name),
   stashList: (repoPath) => ipcRenderer.invoke('stash:list', repoPath),
   stashPush: (repoPath, options) => ipcRenderer.invoke('stash:push', repoPath, options),
   stashApply: (repoPath, stash) => ipcRenderer.invoke('stash:apply', repoPath, stash),

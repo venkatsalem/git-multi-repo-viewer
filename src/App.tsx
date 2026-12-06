@@ -59,6 +59,7 @@ import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
 import { RepoBranchModal } from './components/RepoBranchModal';
 import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
+import { TagsModal, TagTarget } from './components/TagsModal';
 import type { RepoActionContext } from './components/repoActionContext';
 import { BatchBranchModal } from './components/BatchBranchModal';
 import {
@@ -232,6 +233,7 @@ export const App: React.FC = () => {
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
+  const [tagsTarget, setTagsTarget] = useState<{ repoPath: string; target: TagTarget | null } | null>(null);
   const [branchTargetRepo, setBranchTargetRepo] = useState<RepoSummary | null>(
     null
   );
@@ -2214,6 +2216,7 @@ export const App: React.FC = () => {
                   )?.path ?? null
                 )
               }
+              onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2274,6 +2277,7 @@ export const App: React.FC = () => {
               onOpenBranchModal={setBranchTargetRepo}
               onOpenRepoInfo={setInfoTargetRepo}
               onOpenStash={(repo) => setStashTargetPath(repo.path)}
+              onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2319,6 +2323,15 @@ export const App: React.FC = () => {
               onCherryPickCommits={handleCherryPickCommits}
               onPushCommits={handlePushCommits}
               onGetFileFromRef={handleGetFileFromRef}
+              onCreateTagAt={(c) =>
+                setTagsTarget({
+                  repoPath: c.repoPath,
+                  target: {
+                    sha: c.sha,
+                    label: `${c.shortSha} ${c.subject.length > 48 ? `${c.subject.slice(0, 47)}…` : c.subject}`
+                  }
+                })
+              }
               onCompareWithA={(repoPath, filePath, ref) => {
                 const repo = repos.find((r) => r.path === repoPath);
                 openCustomCompare('A', {
@@ -2485,6 +2498,17 @@ export const App: React.FC = () => {
           initialRepoPath={stashTargetPath}
           ctx={repoActionCtx}
           onClose={() => setStashTargetPath(null)}
+        />
+      )}
+
+      {tagsTarget && orderedRepos.some((r) => r.path === tagsTarget.repoPath) && (
+        <TagsModal
+          key={`${tagsTarget.repoPath}:${tagsTarget.target?.sha ?? ''}`}
+          repos={orderedRepos}
+          initialRepoPath={tagsTarget.repoPath}
+          initialTarget={tagsTarget.target}
+          ctx={repoActionCtx}
+          onClose={() => setTagsTarget(null)}
         />
       )}
 

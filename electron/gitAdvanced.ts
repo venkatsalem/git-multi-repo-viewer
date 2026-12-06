@@ -1,9 +1,12 @@
-import { GIT_READ_TIMEOUT_MS, runGit, runGitFull } from './gitService';
+import { GIT_READ_TIMEOUT_MS, assertSafeRef, runGit, runGitFull } from './gitService';
 import {
+  CreateTagRequest,
   GitOpResult,
   StashEntry,
   StashPushOptions,
-  StashRef
+  StashRef,
+  TagEntry,
+  TagListResult
 } from '../shared/types';
 
 /**
@@ -167,5 +170,161 @@ export async function stashShow(repoPath: string, stash: StashRef): Promise<stri
   } catch {
     // Git older than 2.32 has no --include-untracked for `stash show`.
     return (await runGit(repoPath, ['stash', 'show', '--stat', ref], READ)).trimEnd();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tags
+// ---------------------------------------------------------------------------
+
+async function listRemoteNames(repoPath: string): Promise<string[]> {
+  const out = await runGit(repoPath, ['remote'], READ);
+  return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/** Only configured remotes are accepted: never a URL or something option-like. */
+async function requireRemote(repoPath: string, remote: string): Promise<string> {
+  const clean = assertSafeRef(remote, 'remote');
+  if (!(await listRemoteNames(repoPath)).includes(clean)) {
+    throw new Error(`Unknown remote: "${clean}"`);
+  }
+  return clean;
+}
+
+async function requireTagName(repoPath: string, name: string): Promise<string> {
+  const clean = assertSafeRef(name, 'tag name');
+  try {
+    await runGit(repoPath, ['check-ref-format', `refs/tags/${clean}`], READ);
+  } catch {
+    throw new Error(`Invalid tag name: "${clean}"`);
+  }
+  return clean;
+}
+
+export async function listTags(repoPath: string): Promise<TagListResult> {
+  const format = [
+    '%(refname)',
+    '%(objecttype)',
+    '%(objectname)',
+    '%(*objectname)',
+    '%(creatordate:unix)',
+    '%(taggername)',
+    '%(contents:subject)'
+  ].join('%1f');
+  const [out, remotes, upstreamRemote] = await Promise.all([
+    runGit(repoPath, ['for-each-ref', '--sort=-creatordate', `--format=${format}`, 'refs/tags'], READ),
+    listRemoteNames(repoPath).catch(() => [] as string[]),
+    runGit(repoPath, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], READ).catch(() => '')
+  ]);
+  const tags: TagEntry[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    if (!line) continue;
+    const [ref, type, objectSha, peeled, ts, tagger, ...subject] = line.split('\x1f');
+    if (!ref?.startsWith('refs/tags/')) continue;
+    const annotated = type === 'tag';
+    tags.push({
+      name: ref.slice('refs/tags/'.length),
+      annotated,
+      objectSha,
+      commitSha: annotated ? peeled || objectSha : objectSha,
+      timestamp: Number(ts) || 0,
+      tagger: annotated && tagger ? tagger : undefined,
+      subject: subject.join('\x1f')
+    });
+  }
+  const fromUpstream = upstreamRemote.trim().split('/')[0];
+  const defaultRemote = remotes.includes(fromUpstream)
+    ? fromUpstream
+    : remotes.includes('origin')
+      ? 'origin'
+      : remotes[0];
+  return { tags, remotes, defaultRemote };
+}
+
+/** Tags on a remote (name -> tag object SHA). A network read; fails if offline. */
+export async function listRemoteTags(
+  repoPath: string,
+  remote: string
+): Promise<Record<string, string>> {
+  const name = await requireRemote(repoPath, remote);
+  const out = await runGit(repoPath, ['ls-remote', '--tags', '--refs', name], READ);
+  const result: Record<string, string> = {};
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^([0-9a-f]{40,64})\trefs\/tags\/(.+)$/.exec(line.trim());
+    if (m) result[m[2]] = m[1];
+  }
+  return result;
+}
+
+export async function createTag(
+  repoPath: string,
+  req: CreateTagRequest
+): Promise<GitOpResult> {
+  try {
+    const name = await requireTagName(repoPath, req?.name ?? '');
+    const target = assertSafeRef(req?.target || 'HEAD', 'commit');
+    let sha: string;
+    try {
+      sha = (
+        await runGit(repoPath, ['rev-parse', '--verify', '--quiet', `${target}^{commit}`], READ)
+      ).trim();
+    } catch {
+      throw new Error(`"${target}" is not a commit in this repository.`);
+    }
+    const message = req.message?.trim();
+    const args = ['tag'];
+    if (message) args.push('-a', '-m', message);
+    args.push(name, sha);
+    await runGit(repoPath, args);
+    return {
+      ok: true,
+      summary: `Created ${message ? 'annotated' : 'lightweight'} tag ${name} at ${sha.slice(0, 7)}.`
+    };
+  } catch (err) {
+    return fail(err, 'Could not create the tag');
+  }
+}
+
+export async function deleteTag(repoPath: string, name: string): Promise<GitOpResult> {
+  try {
+    const clean = await requireTagName(repoPath, name);
+    await runGit(repoPath, ['tag', '-d', clean]);
+    return { ok: true, summary: `Deleted local tag ${clean}.` };
+  } catch (err) {
+    return fail(err, 'Could not delete the tag');
+  }
+}
+
+export async function pushTag(
+  repoPath: string,
+  remote: string,
+  name: string
+): Promise<GitOpResult> {
+  try {
+    const remoteName = await requireRemote(repoPath, remote);
+    const clean = await requireTagName(repoPath, name);
+    await runGit(repoPath, ['push', remoteName, `refs/tags/${clean}:refs/tags/${clean}`]);
+    return { ok: true, summary: `Pushed tag ${clean} to ${remoteName}.` };
+  } catch (err) {
+    return fail(err, 'Could not push the tag');
+  }
+}
+
+export async function deleteRemoteTag(
+  repoPath: string,
+  remote: string,
+  name: string
+): Promise<GitOpResult> {
+  try {
+    const remoteName = await requireRemote(repoPath, remote);
+    const clean = await requireTagName(repoPath, name);
+    // Some transports report success when deleting a ref that is not there.
+    if (!(clean in (await listRemoteTags(repoPath, remoteName)))) {
+      return { ok: false, summary: 'Could not delete the remote tag', error: `Tag ${clean} does not exist on ${remoteName}.` };
+    }
+    await runGit(repoPath, ['push', remoteName, '--delete', `refs/tags/${clean}`]);
+    return { ok: true, summary: `Deleted tag ${clean} on ${remoteName}.` };
+  } catch (err) {
+    return fail(err, 'Could not delete the remote tag');
   }
 }

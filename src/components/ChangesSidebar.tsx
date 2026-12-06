@@ -34,7 +34,8 @@ import {
   Upload,
   X,
   Info,
-  Archive
+  Archive,
+  Tag
 } from 'lucide-react';
 import { ChangedFile, IgnoreTarget, RepoSummary } from '../../shared/types';
 import {
@@ -99,6 +100,7 @@ interface ChangesSidebarProps {
   onOpenBranchModal: (repo: RepoSummary) => void;
   onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenStash: (repo?: RepoSummary) => void;
+  onOpenTags: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
@@ -155,6 +157,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenBranchModal,
   onOpenRepoInfo,
   onOpenStash,
+  onOpenTags,
   onOpenBranchCompare,
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
@@ -1649,6 +1652,17 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <Archive size={14} /> Stash / Manage Stashes...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenTags(repo);
+            }}
+          >
+            <Tag size={14} /> Tags...
           </button>
 
           <button

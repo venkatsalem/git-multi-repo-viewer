@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
+  Copy,
   Download,
   FolderTree,
   GitBranch,
@@ -10,6 +11,7 @@ import {
   Square,
   SquareMinus,
   SquarePlus,
+  Tag,
   Upload
 } from 'lucide-react';
 import {
@@ -50,6 +52,7 @@ interface CommitExplorerSidebarProps {
   ) => Promise<void>;
   onCompareWithA: (repoPath: string, filePath: string, ref: string) => void;
   onCompareWithB: (repoPath: string, filePath: string, ref: string) => void;
+  onCreateTagAt: (commit: CommitInfo) => void;
 }
 
 type CommitFilterMode = 'all' | 'unpushed' | 'baseline';
@@ -198,7 +201,8 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   onPushCommits,
   onGetFileFromRef,
   onCompareWithA,
-  onCompareWithB
+  onCompareWithB,
+  onCreateTagAt
 }) => {
   const [selectedRepoId, setSelectedRepoId] = useState<string>('ALL');
   const [selectedBranchRef, setSelectedBranchRef] = useState<string>('');
@@ -222,6 +226,21 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   const [commitFiles, setCommitFiles] = useState<CommitFileChange[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
+  const [commitMenu, setCommitMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
+
+  useEffect(() => {
+    if (!commitMenu) return;
+    const close = () => setCommitMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [commitMenu]);
 
   const selectedRepo = useMemo(
     () => repos.find((r) => r.id === selectedRepoId) ?? null,
@@ -795,6 +814,15 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                   key={rowKey}
                   className={`commit-item ${isSelected ? 'selected' : ''}`}
                   onClick={() => onSelectCommit(c)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setCommitMenu({
+                      x: Math.min(e.clientX, window.innerWidth - 260),
+                      y: Math.min(e.clientY, window.innerHeight - 260),
+                      commit: c
+                    });
+                  }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span
@@ -957,6 +985,36 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           </div>
         </div>
       </div>
+      {commitMenu && (
+        <div
+          className="context-menu"
+          style={{ left: commitMenu.x, top: commitMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const c = commitMenu.commit;
+              setCommitMenu(null);
+              onCreateTagAt(c);
+            }}
+          >
+            <Tag size={14} /> Create Tag Here...
+          </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              void navigator.clipboard.writeText(commitMenu.commit.sha);
+              setCommitMenu(null);
+            }}
+          >
+            <Copy size={14} /> Copy Commit SHA
+          </button>
+        </div>
+      )}
     </div>
   );
 };

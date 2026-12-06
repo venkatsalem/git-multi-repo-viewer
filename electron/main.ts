@@ -121,7 +121,13 @@ import {
   unstageFiles
 } from './gitService';
 import {
+  createTag,
+  deleteRemoteTag,
+  deleteTag,
+  listRemoteTags,
   listStashes,
+  listTags,
+  pushTag,
   stashApply,
   stashDrop,
   stashPop,
@@ -134,6 +140,7 @@ import {
   IgnoreTarget,
   PushTarget,
   RepoBatchTarget,
+  CreateTagRequest,
   RepoSummary,
   StashPushOptions,
   StashRef,
@@ -1153,6 +1160,24 @@ app.whenReady().then(() => {
     ) => {
       return compareBranches(repo, targetBranch, mode, baseBranch);
     }
+  );
+
+  // --- tags ---
+  ipcMain.handle('tag:list', async (e, repoPath: string) => listTags(repoFor(e, repoPath)));
+  ipcMain.handle('tag:remote', async (e, repoPath: string, remote: string) =>
+    listRemoteTags(repoFor(e, repoPath), remote)
+  );
+  ipcMain.handle('tag:create', async (e, repoPath: string, req: CreateTagRequest) =>
+    createTag(repoFor(e, repoPath), req)
+  );
+  ipcMain.handle('tag:delete', async (e, repoPath: string, name: string) =>
+    deleteTag(repoFor(e, repoPath), name)
+  );
+  ipcMain.handle('tag:push', async (e, repoPath: string, remote: string, name: string) =>
+    pushTag(repoFor(e, repoPath), remote, name)
+  );
+  ipcMain.handle('tag:deleteRemote', async (e, repoPath: string, remote: string, name: string) =>
+    deleteRemoteTag(repoFor(e, repoPath), remote, name)
   );
 
   // --- stash ---
