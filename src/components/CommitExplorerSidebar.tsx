@@ -1,3 +1,4 @@
+import { StarredOnlyButton } from './StarControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
@@ -60,6 +61,9 @@ interface CommitExplorerSidebarProps {
   onAmendCommit: (commit: CommitInfo) => void;
   onRevertCommit: (commit: CommitInfo) => void;
   onResetToCommit: (commit: CommitInfo, mode: ResetMode) => void;
+  starredIds: Set<string>;
+  starredOnly: boolean;
+  onToggleStarredOnly: () => void;
 }
 
 type CommitFilterMode = 'all' | 'unpushed' | 'baseline';
@@ -212,7 +216,10 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   onCreateTagAt,
   onAmendCommit,
   onRevertCommit,
-  onResetToCommit
+  onResetToCommit,
+  starredIds,
+  starredOnly,
+  onToggleStarredOnly
 }) => {
   const [selectedRepoId, setSelectedRepoId] = useState<string>('ALL');
   const [selectedBranchRef, setSelectedBranchRef] = useState<string>('');
@@ -556,6 +563,11 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
               <List size={12} /> List
             </button>
           </div>
+          <StarredOnlyButton
+            starredOnly={starredOnly}
+            starredCount={starredIds.size}
+            onToggle={onToggleStarredOnly}
+          />
           <button
             className="icon-btn"
             title="Expand All Commit File Folders"
@@ -592,7 +604,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           <option value="ALL">All Repositories ({repos.length})</option>
           {repos.map((r) => (
             <option key={r.id} value={r.id}>
-              {r.name} ({r.branch})
+              {starredIds.has(r.id) ? '★ ' : ''}{r.name} ({r.branch})
             </option>
           ))}
         </select>

@@ -832,6 +832,92 @@ export const App: React.FC = () => {
     });
   }, [repos, rootPath, repoOrderByRoot]);
 
+  // ---- Starred repos (per workspace folder) -------------------------------
+  const readJsonMap = <T,>(key: string): Record<string, T> => {
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, T>;
+      }
+    } catch {
+      // ignore malformed storage
+    }
+    return {};
+  };
+  const [starredByRoot, setStarredByRoot] = useState<Record<string, string[]>>(
+    () => readJsonMap<string[]>('gmrv.starredReposByRoot')
+  );
+  const [starredOnlyByRoot, setStarredOnlyByRoot] = useState<Record<string, boolean>>(
+    () => readJsonMap<boolean>('gmrv.starredOnlyByRoot')
+  );
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'gmrv.starredReposByRoot') {
+        setStarredByRoot(readJsonMap<string[]>('gmrv.starredReposByRoot'));
+      } else if (e.key === 'gmrv.starredOnlyByRoot') {
+        setStarredOnlyByRoot(readJsonMap<boolean>('gmrv.starredOnlyByRoot'));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const starredIds = useMemo(
+    () => new Set(starredByRoot[rootPath] ?? []),
+    [starredByRoot, rootPath]
+  );
+  const starredOnly = !!starredOnlyByRoot[rootPath] && starredIds.size > 0;
+
+  /** Starred repos first (stable), otherwise the user's own order. */
+  const sortedRepos = useMemo(() => {
+    if (starredIds.size === 0) return orderedRepos;
+    return [
+      ...orderedRepos.filter((r) => starredIds.has(r.id)),
+      ...orderedRepos.filter((r) => !starredIds.has(r.id))
+    ];
+  }, [orderedRepos, starredIds]);
+
+  /** What every tab shows: all repos, or only the starred ones. */
+  const scopedRepos = useMemo(
+    () => (starredOnly ? sortedRepos.filter((r) => starredIds.has(r.id)) : sortedRepos),
+    [starredOnly, sortedRepos, starredIds]
+  );
+  const scopedCommits = useMemo(() => {
+    if (!starredOnly) return commits;
+    const ids = new Set(scopedRepos.map((r) => r.id));
+    return commits.filter((c) => ids.has(c.repoId));
+  }, [starredOnly, commits, scopedRepos]);
+
+  const handleToggleStar = useCallback(
+    (repo: RepoSummary) => {
+      if (!rootPath) return;
+      setStarredByRoot((prev) => {
+        const cur = new Set(prev[rootPath] ?? []);
+        if (cur.has(repo.id)) cur.delete(repo.id);
+        else cur.add(repo.id);
+        const next = { ...prev, [rootPath]: [...cur] };
+        localStorage.setItem('gmrv.starredReposByRoot', JSON.stringify(next));
+        return next;
+      });
+    },
+    [rootPath]
+  );
+
+  const handleToggleStarredOnly = useCallback(() => {
+    if (!rootPath) return;
+    if (!starredOnly && starredIds.size === 0) {
+      showToast('error', 'Star a repo first (the ☆ on a repo row), then filter to starred repos.');
+      return;
+    }
+    setStarredOnlyByRoot((prev) => {
+      const next = { ...prev, [rootPath]: !starredOnly };
+      localStorage.setItem('gmrv.starredOnlyByRoot', JSON.stringify(next));
+      return next;
+    });
+  }, [rootPath, starredOnly, starredIds, showToast]);
+
   const handleReorderRepo = useCallback(
     (
       sourceRepoId: string,
@@ -839,7 +925,7 @@ export const App: React.FC = () => {
       position: 'before' | 'after'
     ) => {
       if (!rootPath || sourceRepoId === targetRepoId) return;
-      const currentIds = orderedRepos.map((r) => r.id);
+      const currentIds = sortedRepos.map((r) => r.id);
       const filtered = currentIds.filter((id) => id !== sourceRepoId);
       const targetIdx = filtered.indexOf(targetRepoId);
       if (targetIdx === -1) return;
@@ -851,7 +937,7 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [rootPath, orderedRepos]
+    [rootPath, sortedRepos]
   );
 
   const handleSetBaseline = () => {
@@ -1064,11 +1150,11 @@ export const App: React.FC = () => {
   };
 
   const handleFetchAll = async () => {
-    if (isFetchingAll || orderedRepos.length === 0) return;
+    if (isFetchingAll || scopedRepos.length === 0) return;
     setIsFetchingAll(true);
     try {
       const results = await window.gitViewer.fetchAllRepos(
-        orderedRepos.map((r) => ({ id: r.id, name: r.name, path: r.path }))
+        scopedRepos.map((r) => ({ id: r.id, name: r.name, path: r.path }))
       );
       await refreshWorkspace(rootPath, true);
       const updated = results.filter((r) => r.status === 'updated').length;
@@ -1839,7 +1925,11 @@ export const App: React.FC = () => {
               className="btn"
               onClick={() => void handleFetchAll()}
               disabled={isFetchingAll || isScanning || repos.length === 0}
-              title="Fetch All: run git fetch --all --prune across all discovered repos"
+              title={
+                starredOnly
+                  ? `Fetch All: run git fetch --all --prune on the ${scopedRepos.length} starred repo(s)`
+                  : 'Fetch All: run git fetch --all --prune across all discovered repos'
+              }
             >
               <CloudDownload
                 size={13}
@@ -2162,7 +2252,11 @@ export const App: React.FC = () => {
             <div className="sidebar" style={{ width: effectiveSidebarWidth }}>
           {activeTab === 'changes' && (
             <ChangesSidebar
-              repos={orderedRepos}
+              repos={sortedRepos}
+              starredIds={starredIds}
+              starredOnly={starredOnly}
+              onToggleStar={handleToggleStar}
+              onToggleStarredOnly={handleToggleStarredOnly}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
               selectedChangeKey={selectedChangeKey}
@@ -2254,7 +2348,11 @@ export const App: React.FC = () => {
 
           {activeTab === 'files' && (
             <FileExplorerSidebar
-              repos={orderedRepos}
+              repos={scopedRepos}
+              starredIds={starredIds}
+              starredOnly={starredOnly}
+              onToggleStar={handleToggleStar}
+              onToggleStarredOnly={handleToggleStarredOnly}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
               selectedFileKey={selectedFileKey}
@@ -2320,8 +2418,11 @@ export const App: React.FC = () => {
 
           {activeTab === 'commits' && (
             <CommitExplorerSidebar
-              repos={orderedRepos}
-              commits={commits}
+              repos={scopedRepos}
+              starredIds={starredIds}
+              starredOnly={starredOnly}
+              onToggleStarredOnly={handleToggleStarredOnly}
+              commits={scopedCommits}
               loadingCommits={loadingCommits}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
@@ -2387,7 +2488,7 @@ export const App: React.FC = () => {
 
           {activeTab === 'branch-compare' && (
             <BranchCompareSidebar
-              repos={orderedRepos}
+              repos={scopedRepos}
               initialRepoId={branchCompareSeed?.repoId}
               initialBaseBranch={branchCompareSeed?.baseBranch}
               initialTargetBranch={branchCompareSeed?.targetBranch}
@@ -2512,7 +2613,7 @@ export const App: React.FC = () => {
 
       {updateModalOpen && (
         <SyncRepositoriesModal
-          repos={orderedRepos}
+          repos={scopedRepos}
           onRunSync={handleRunSyncRepositories}
           onClose={() => setUpdateModalOpen(false)}
         />

@@ -2252,3 +2252,23 @@ textarea.adv-input {
   white-space: pre;
   user-select: text;
 }
+
+/* Starred-only filter: row that tucks away unstarred repos with changes */
+.other-repos-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-hover, transparent);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-align: left;
+}
+.other-repos-row:hover {
+  color: var(--text-primary);
+}

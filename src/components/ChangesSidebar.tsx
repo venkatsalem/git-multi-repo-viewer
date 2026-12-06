@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { RepoStar, StarredOnlyButton } from './StarControls';
 import {
   AlertTriangle,
   Ban,
@@ -113,6 +114,10 @@ interface ChangesSidebarProps {
     targetRepoId: string,
     position: 'before' | 'after'
   ) => void;
+  starredIds: Set<string>;
+  starredOnly: boolean;
+  onToggleStar: (repo: RepoSummary) => void;
+  onToggleStarredOnly: () => void;
   isCommitting: boolean;
   isScanning?: boolean;
   baselineMap: Record<string, string>;
@@ -168,6 +173,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
   onReorderRepo,
+  starredIds,
+  starredOnly,
+  onToggleStar,
+  onToggleStarredOnly,
   isCommitting,
   isScanning = false,
   baselineMap
@@ -175,6 +184,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   const [filterText, setFilterText] = useState('');
   const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all');
   const [onlyDirtyRepos, setOnlyDirtyRepos] = useState(true);
+  const [showOtherRepos, setShowOtherRepos] = useState(false);
   const [expandedRepos, setExpandedRepos] = useState<Set<string>>(new Set());
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [commitMessage, setCommitMessage] = useState('');
@@ -267,7 +277,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
     return { all, staged, unstaged, held };
   }, [repos, heldKeys]);
 
-  const visibleRepos = useMemo(() => {
+  const matchingRepos = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     return repos
       .map((repo) => {
@@ -316,6 +326,20 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
         }
       );
   }, [repos, filterText, onlyDirtyRepos, changeFilter, heldKeys]);
+
+  // "Starred only": unstarred repos are tucked into one row so a change in a
+  // repo you do not follow is never silently hidden (only repos that have
+  // something to commit or push count; clean unstarred repos stay out).
+  const { visibleRepos, otherDirtyRepos } = useMemo(() => {
+    if (!starredOnly) return { visibleRepos: matchingRepos, otherDirtyRepos: [] as typeof matchingRepos };
+    const starred = matchingRepos.filter((r) => starredIds.has(r.repo.id));
+    const others = matchingRepos.filter(
+      (r) => !starredIds.has(r.repo.id) && (r.repo.changes.length > 0 || r.repo.ahead > 0)
+    );
+    return showOtherRepos
+      ? { visibleRepos: [...starred, ...others], otherDirtyRepos: others }
+      : { visibleRepos: starred, otherDirtyRepos: others };
+  }, [matchingRepos, starredOnly, starredIds, showOtherRepos]);
 
   const checkedSummary = useMemo(() => {
     let fileCount = 0;
@@ -549,6 +573,11 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           >
             <Archive size={14} />
           </button>
+          <StarredOnlyButton
+            starredOnly={starredOnly}
+            starredCount={starredIds.size}
+            onToggle={onToggleStarredOnly}
+          />
           <button
             className={`icon-btn ${onlyDirtyRepos ? 'active' : ''}`}
             title={
@@ -610,6 +639,20 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
       </div>
 
       <div className="sidebar-scroll">
+        {starredOnly && otherDirtyRepos.length > 0 && (
+          <button
+            type="button"
+            className="other-repos-row"
+            id="other-repos-row"
+            onClick={() => setShowOtherRepos((v) => !v)}
+            title="Starred-only filter is on. These repos are not starred but have changes or unpushed commits."
+          >
+            {showOtherRepos ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            {showOtherRepos
+              ? `Hide ${otherDirtyRepos.length} other ${otherDirtyRepos.length === 1 ? 'repo' : 'repos'} with changes`
+              : `${otherDirtyRepos.length} other ${otherDirtyRepos.length === 1 ? 'repo has' : 'repos have'} changes — show`}
+          </button>
+        )}
         {visibleRepos.length === 0 ? (
           <div className="empty-state" style={{ padding: 20 }}>
             <div style={{ fontSize: '0.962rem' }}>
@@ -623,7 +666,9 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                     ? 'No unstaged changes across repositories.'
                     : changeFilter === 'held'
                       ? 'No files are currently flagged as Hold (Do Not Commit).'
-                      : 'Working trees are clean across all discovered repos.'}
+                      : starredOnly
+                        ? 'No starred repo has changes.'
+                        : 'Working trees are clean across all discovered repos.'}
             </div>
             {changeFilter !== 'all' ? (
               <button className="btn" onClick={() => setChangeFilter('all')}>
@@ -815,6 +860,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                     <GitBranch size={10} />
                     {repo.branch}
                   </button>
+                  <RepoStar
+                    starred={starredIds.has(repo.id)}
+                    onToggle={() => onToggleStar(repo)}
+                  />
                   <button
                     type="button"
                     className="icon-btn"

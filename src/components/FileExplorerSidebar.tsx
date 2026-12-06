@@ -1,3 +1,4 @@
+import { RepoStar, StarredOnlyButton } from './StarControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
@@ -69,6 +70,10 @@ interface FileExplorerSidebarProps {
   onOpenStash: (repo: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
   onAmendLastCommit: (repo: RepoSummary) => void;
+  starredIds: Set<string>;
+  starredOnly: boolean;
+  onToggleStar: (repo: RepoSummary) => void;
+  onToggleStarredOnly: () => void;
   onOpenFileHistory: (repo: RepoSummary, filePath: string, tab?: 'history' | 'blame') => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
@@ -99,6 +104,10 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onOpenStash,
   onOpenTags,
   onAmendLastCommit,
+  starredIds,
+  starredOnly,
+  onToggleStar,
+  onToggleStarredOnly,
   onOpenFileHistory,
   onOpenBranchCompare,
   onCompareWithBranch
@@ -240,6 +249,11 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
               <List size={12} /> List
             </button>
           </div>
+          <StarredOnlyButton
+            starredOnly={starredOnly}
+            starredCount={starredIds.size}
+            onToggle={onToggleStarredOnly}
+          />
           <button
             className="icon-btn"
             title="Expand All Repos & Folders"
@@ -389,6 +403,10 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                   <GitBranch size={10} />
                   {repo.branch}
                 </button>
+                <RepoStar
+                  starred={starredIds.has(repo.id)}
+                  onToggle={() => onToggleStar(repo)}
+                />
                 <button
                   type="button"
                   className="icon-btn"
