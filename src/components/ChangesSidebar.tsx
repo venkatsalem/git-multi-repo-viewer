@@ -827,6 +827,20 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                   >
                     <Info size={12} />
                   </button>
+                  {repo.changes.length > 0 && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Copy AI commit prompt for this repo"
+                      style={{ padding: 2 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCopyCommitPlan(repo);
+                      }}
+                    >
+                      <ClipboardList size={12} />
+                    </button>
+                  )}
                   <span style={{ flex: 1 }} />
                   {baselineChanged && (
                     <span

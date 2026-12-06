@@ -1600,6 +1600,16 @@ export const App: React.FC = () => {
       blocks.push(lines.join('\n'));
     }
 
+    if (blocks.length === 0) {
+      showToast(
+        'error',
+        repoScope
+          ? `No changed files in ${repoScope.name} to include in commit plan.`
+          : 'No changed files to include in commit plan.'
+      );
+      return;
+    }
+
     const promptText = `Git commit instructions — commit ONLY the approved files listed below and leave all excluded files untouched:\n\n${blocks.join('\n\n')}`;
     void navigator.clipboard.writeText(promptText);
     showToast('success', 'Copied commit / hold prompt to clipboard.');
