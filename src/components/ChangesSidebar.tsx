@@ -35,6 +35,7 @@ import {
   X,
   Info,
   Archive,
+  PenLine,
   Tag
 } from 'lucide-react';
 import { ChangedFile, IgnoreTarget, RepoSummary } from '../../shared/types';
@@ -101,6 +102,7 @@ interface ChangesSidebarProps {
   onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenStash: (repo?: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
+  onAmendLastCommit: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
   onOpenRepoInNewWindow: (repoPath: string) => void;
@@ -158,6 +160,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenRepoInfo,
   onOpenStash,
   onOpenTags,
+  onAmendLastCommit,
   onOpenBranchCompare,
   onCopyCommitPlan,
   onOpenRepoInNewWindow,
@@ -1663,6 +1666,17 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <Tag size={14} /> Tags...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onAmendLastCommit(repo);
+            }}
+          >
+            <PenLine size={14} /> Amend Last Commit...
           </button>
 
           <button

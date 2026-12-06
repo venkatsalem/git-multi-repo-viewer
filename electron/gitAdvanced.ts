@@ -1,5 +1,7 @@
 import { GIT_READ_TIMEOUT_MS, assertSafeRef, runGit, runGitFull } from './gitService';
 import {
+  AmendInfo,
+  AmendRequest,
   CreateTagRequest,
   GitOpResult,
   ResetMode,
@@ -488,5 +490,70 @@ export async function revertCommit(repoPath: string, target: string): Promise<Gi
     return { ok: true, summary: `Reverted ${sha.slice(0, 7)} in new commit ${head}.` };
   } catch (err) {
     return fail(err, 'Revert failed');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Amend
+// ---------------------------------------------------------------------------
+
+export async function getAmendInfo(repoPath: string): Promise<AmendInfo> {
+  const { headSha } = await currentBranch(repoPath);
+  const [message, subject, parents, containing, staged] = await Promise.all([
+    runGit(repoPath, ['log', '-1', '--format=%B', headSha, '--'], READ),
+    runGit(repoPath, ['log', '-1', '--format=%s', headSha, '--'], READ),
+    commitParents(repoPath, headSha),
+    runGit(
+      repoPath,
+      ['for-each-ref', '--contains', headSha, '--format=%(refname:short)', 'refs/remotes'],
+      READ
+    ).catch(() => ''),
+    runGit(repoPath, ['diff', '--cached', '--name-only', '-z'], READ).catch(() => '')
+  ]);
+  return {
+    sha: headSha,
+    shortSha: headSha.slice(0, 7),
+    subject: subject.trim(),
+    message: message.trimEnd(),
+    isMerge: parents > 1,
+    pushedTo: containing
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.endsWith('/HEAD')),
+    stagedFiles: staged.split('\0').filter(Boolean)
+  };
+}
+
+/**
+ * Rewrites the last commit: a new message and/or the staged changes. Without
+ * `includeStaged` only the message changes and the index is left as it is.
+ */
+export async function amendCommit(repoPath: string, req: AmendRequest): Promise<GitOpResult> {
+  try {
+    const info = await getAmendInfo(repoPath);
+    const newMessage = req?.message?.trim();
+    const messageChanged = Boolean(newMessage) && newMessage !== info.message.trim();
+    if (req?.message !== undefined && !newMessage) throw new Error('The commit message cannot be empty.');
+    const includeStaged = req?.includeStaged === true;
+    if (includeStaged && info.stagedFiles.length === 0 && !messageChanged) {
+      throw new Error('Nothing to amend: no staged changes and the message is unchanged.');
+    }
+    if (!includeStaged && !messageChanged) {
+      throw new Error('Nothing to amend: the message is unchanged and staged changes are not included.');
+    }
+    const args = ['commit', '--amend'];
+    if (messageChanged) args.push('-m', newMessage as string);
+    else args.push('--no-edit');
+    if (!includeStaged) args.push('--only');
+    await runGit(repoPath, args);
+    const head = (await runGit(repoPath, ['rev-parse', '--short', 'HEAD'], READ)).trim();
+    return {
+      ok: true,
+      summary:
+        `Amended ${info.shortSha} → ${head}` +
+        (info.pushedTo.length > 0 ? `. It was already on ${info.pushedTo[0]}: pushing needs --force-with-lease.` : '.')
+    };
+  } catch (err) {
+    return fail(err, 'Amend failed');
   }
 }

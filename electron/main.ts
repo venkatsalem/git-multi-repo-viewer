@@ -121,9 +121,11 @@ import {
   unstageFiles
 } from './gitService';
 import {
+  amendCommit,
   createTag,
   deleteRemoteTag,
   deleteTag,
+  getAmendInfo,
   getResetPreview,
   getRevertPreview,
   listRemoteTags,
@@ -144,6 +146,7 @@ import {
   IgnoreTarget,
   PushTarget,
   RepoBatchTarget,
+  AmendRequest,
   CreateTagRequest,
   RepoSummary,
   ResetMode,
@@ -1170,6 +1173,12 @@ app.whenReady().then(() => {
     ) => {
       return compareBranches(repo, targetBranch, mode, baseBranch);
     }
+  );
+
+  // --- amend ---
+  ipcMain.handle('git:amendInfo', async (e, repoPath: string) => getAmendInfo(repoFor(e, repoPath)));
+  ipcMain.handle('git:amend', async (e, repoPath: string, req: AmendRequest) =>
+    amendCommit(repoFor(e, repoPath), req)
   );
 
   // --- reset / revert ---

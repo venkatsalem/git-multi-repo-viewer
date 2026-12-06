@@ -60,6 +60,7 @@ import { RepoBranchModal } from './components/RepoBranchModal';
 import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
 import { TagsModal, TagTarget } from './components/TagsModal';
+import { AmendModal } from './components/AmendModal';
 import type { RepoActionContext } from './components/repoActionContext';
 import { resetBranchToCommit, revertCommitFlow } from './utils/commitActions';
 import { BatchBranchModal } from './components/BatchBranchModal';
@@ -234,6 +235,7 @@ export const App: React.FC = () => {
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
+  const [amendTargetPath, setAmendTargetPath] = useState<string | null>(null);
   const [tagsTarget, setTagsTarget] = useState<{ repoPath: string; target: TagTarget | null } | null>(null);
   const [branchTargetRepo, setBranchTargetRepo] = useState<RepoSummary | null>(
     null
@@ -2218,6 +2220,7 @@ export const App: React.FC = () => {
                 )
               }
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
+              onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2279,6 +2282,7 @@ export const App: React.FC = () => {
               onOpenRepoInfo={setInfoTargetRepo}
               onOpenStash={(repo) => setStashTargetPath(repo.path)}
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
+              onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
               onOpenBranchCompare={(repo) =>
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
@@ -2324,6 +2328,7 @@ export const App: React.FC = () => {
               onCherryPickCommits={handleCherryPickCommits}
               onPushCommits={handlePushCommits}
               onGetFileFromRef={handleGetFileFromRef}
+              onAmendCommit={(c) => setAmendTargetPath(c.repoPath)}
               onRevertCommit={(c) => void revertCommitFlow(repoActionCtx, c)}
               onResetToCommit={(c, mode) => void resetBranchToCommit(repoActionCtx, c, mode)}
               onCreateTagAt={(c) =>
@@ -2501,6 +2506,15 @@ export const App: React.FC = () => {
           initialRepoPath={stashTargetPath}
           ctx={repoActionCtx}
           onClose={() => setStashTargetPath(null)}
+        />
+      )}
+
+      {amendTargetPath && orderedRepos.some((r) => r.path === amendTargetPath) && (
+        <AmendModal
+          key={amendTargetPath}
+          repo={orderedRepos.find((r) => r.path === amendTargetPath)!}
+          ctx={repoActionCtx}
+          onClose={() => setAmendTargetPath(null)}
         />
       )}
 

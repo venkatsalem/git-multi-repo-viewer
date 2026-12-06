@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
+  AmendInfo,
+  AmendRequest,
   BranchCompareResult,
   BranchListResult,
   CommitActionTarget,
@@ -137,6 +139,8 @@ export interface GitViewerApi {
     mode?: 'direct' | 'target-only',
     baseBranch?: string
   ) => Promise<BranchCompareResult>;
+  amendInfo: (repoPath: string) => Promise<AmendInfo>;
+  amendCommit: (repoPath: string, req: AmendRequest) => Promise<GitOpResult>;
   resetPreview: (repoPath: string, sha: string) => Promise<ResetPreview>;
   resetBranch: (repoPath: string, sha: string, mode: ResetMode) => Promise<GitOpResult>;
   revertPreview: (repoPath: string, sha: string) => Promise<RevertPreview>;
@@ -254,6 +258,8 @@ const api: GitViewerApi = {
       mode,
       baseBranch
     ),
+  amendInfo: (repoPath) => ipcRenderer.invoke('git:amendInfo', repoPath),
+  amendCommit: (repoPath, req) => ipcRenderer.invoke('git:amend', repoPath, req),
   resetPreview: (repoPath, sha) => ipcRenderer.invoke('git:resetPreview', repoPath, sha),
   resetBranch: (repoPath, sha, mode) => ipcRenderer.invoke('git:reset', repoPath, sha, mode),
   revertPreview: (repoPath, sha) => ipcRenderer.invoke('git:revertPreview', repoPath, sha),

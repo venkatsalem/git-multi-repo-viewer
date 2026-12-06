@@ -21,6 +21,7 @@ import {
   Upload,
   Info,
   Archive,
+  PenLine,
   Tag
 } from 'lucide-react';
 import { FileEntry, IgnoreTarget, RepoSummary } from '../../shared/types';
@@ -66,6 +67,7 @@ interface FileExplorerSidebarProps {
   onOpenRepoInfo: (repo: RepoSummary) => void;
   onOpenStash: (repo: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
+  onAmendLastCommit: (repo: RepoSummary) => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCompareWithBranch: (repo: RepoSummary, filePath: string) => void;
 }
@@ -94,6 +96,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onOpenRepoInfo,
   onOpenStash,
   onOpenTags,
+  onAmendLastCommit,
   onOpenBranchCompare,
   onCompareWithBranch
 }) => {
@@ -656,6 +659,17 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             <Tag size={14} /> Tags...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onAmendLastCommit(repo);
+            }}
+          >
+            <PenLine size={14} /> Amend Last Commit...
           </button>
 
           <button

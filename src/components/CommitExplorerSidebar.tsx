@@ -8,6 +8,7 @@ import {
   GitCommitHorizontal,
   List,
   Search,
+  PenLine,
   RotateCcw,
   Square,
   SquareMinus,
@@ -56,6 +57,7 @@ interface CommitExplorerSidebarProps {
   onCompareWithA: (repoPath: string, filePath: string, ref: string) => void;
   onCompareWithB: (repoPath: string, filePath: string, ref: string) => void;
   onCreateTagAt: (commit: CommitInfo) => void;
+  onAmendCommit: (commit: CommitInfo) => void;
   onRevertCommit: (commit: CommitInfo) => void;
   onResetToCommit: (commit: CommitInfo, mode: ResetMode) => void;
 }
@@ -208,6 +210,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   onCompareWithA,
   onCompareWithB,
   onCreateTagAt,
+  onAmendCommit,
   onRevertCommit,
   onResetToCommit
 }) => {
@@ -1010,6 +1013,19 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           </button>
 
           <div className="context-menu-divider" />
+
+          {repos.find((r) => r.id === commitMenu.commit.repoId)?.headSha === commitMenu.commit.sha && (
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                const c = commitMenu.commit;
+                setCommitMenu(null);
+                onAmendCommit(c);
+              }}
+            >
+              <PenLine size={14} /> Amend This Commit...
+            </button>
+          )}
 
           <button
             className="context-menu-item"
