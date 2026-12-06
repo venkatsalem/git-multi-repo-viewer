@@ -266,7 +266,7 @@ export const App: React.FC = () => {
   const rootPathRef = useRef('');
   rootPathRef.current = rootPath;
 
-  const [activeTab, setActiveTab] = useState<SidebarTab>('changes');
+  const [activeTab, setActiveTab] = useState<SidebarTab>('files');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('tree');
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
