@@ -71,7 +71,9 @@ import {
   CompareSetupSeed
 } from './components/CompareSetupModal';
 import {
+  FONT_PREFERENCES_STORAGE_KEY,
   FontPreferences,
+  applyFontPreferences,
   loadFontPreferences,
   saveAndApplyFontPreferences
 } from './utils/fontPreferences';
@@ -165,8 +167,13 @@ export const App: React.FC = () => {
   );
 
   useLayoutEffect(() => {
-    saveAndApplyFontPreferences(fontPreferences);
+    applyFontPreferences(fontPreferences);
   }, [fontPreferences]);
+
+  const handleChangeFonts = useCallback((next: FontPreferences) => {
+    saveAndApplyFontPreferences(next);
+    setFontPreferences(next);
+  }, []);
 
   const [repoOrderByRoot, setRepoOrderByRoot] = useState<
     Record<string, string[]>
@@ -187,7 +194,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'gmrv.fontPreferences') {
+      if (e.key === FONT_PREFERENCES_STORAGE_KEY) {
         setFontPreferences(loadFontPreferences());
       } else if (
         e.key === 'gmrv.themePreference' &&
@@ -2607,7 +2614,7 @@ export const App: React.FC = () => {
           themePreference={themePreference}
           onChangeTheme={setThemePreference}
           fontPreferences={fontPreferences}
-          onChangeFonts={setFontPreferences}
+          onChangeFonts={handleChangeFonts}
           onClose={() => setSettingsOpen(false)}
         />
       )}
