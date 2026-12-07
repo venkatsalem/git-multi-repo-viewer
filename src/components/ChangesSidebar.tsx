@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { ContextMenu } from './ContextMenu';
 import { RepoStar, StarredOnlyButton } from './StarControls';
 import {
   AlertTriangle,
@@ -1386,11 +1387,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
       </div>
 
       {contextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <ContextMenu x={contextMenu.x} y={contextMenu.y}>
           <button
             className="context-menu-item"
             onClick={() => {
@@ -1707,15 +1704,11 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           >
             <Terminal size={14} /> Open Terminal Here
           </button>
-        </div>
+        </ContextMenu>
       )}
 
       {repoContextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: repoContextMenu.x, top: repoContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <ContextMenu x={repoContextMenu.x} y={repoContextMenu.y}>
           <button
             className="context-menu-item"
             onClick={() => {
@@ -1911,7 +1904,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           >
             <Copy size={14} /> Copy Repo Path
           </button>
-        </div>
+        </ContextMenu>
       )}
 
       {discardTarget && (

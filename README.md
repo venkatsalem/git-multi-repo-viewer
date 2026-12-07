@@ -1,6 +1,6 @@
 # GitSangam
 
-Cross-repository Git workbench for multi-repo commits, branch management, cherry-picking, and diffs built with **Electron + React + TypeScript + Monaco Editor**.
+Cross-repository Git workbench for multi-repo commits, branch management, cherry-picking, and diffs built with **Tauri v2 + Rust + React + TypeScript + Monaco Editor**.
 
 ## Features
 
@@ -25,12 +25,11 @@ Cross-repository Git workbench for multi-repo commits, branch management, cherry
 
 ```bash
 npm install
-npm start
+npm run tauri dev      # Run in development
+npm run tauri build    # Build native release binary / installer bundle
 ```
 
-> If `NODE_ENV=production` is set globally on your machine, use `npm install --include=dev` so build tools (`typescript`, `vite`, `electron`) are installed.
-
-For hot-reload development:
+For frontend-only Vite hot-reload:
 
 ```bash
 npm run dev
@@ -41,29 +40,34 @@ npm run dev
 - **Git** must be installed and on your `PATH` (Git 2.25 or newer).
   - Windows: [Git for Windows](https://git-scm.com/download/win).
   - macOS: run `xcode-select --install`, or `brew install git`. GitSangam also finds Homebrew/MacPorts git when launched from Finder or the Dock.
-- Node.js 20+ to build from source.
+- **Node.js** 20+ and **Rust** (`rustup` / `cargo` stable) to build from source.
+  - Windows: Microsoft Visual Studio C++ Build Tools (Desktop development with C++) & WebView2 Runtime.
+  - macOS: Xcode Command Line Tools (`xcode-select --install`).
 
-## Package
+## Desktop Shortcuts & Clean Build
 
-`npm run package` builds an app for the OS you are running on (`release/GitSangam-<platform>-<arch>/`). You can also target a platform explicitly:
+### Windows & macOS Shortcuts
 
-```bash
-npm run package:win    # release/GitSangam-win32-x64/GitSangam.exe
-npm run package:mac    # release/GitSangam-darwin-<arch>/GitSangam.app (build on a Mac)
-npm run package -- --arch=arm64   # override the CPU architecture
-```
-
-### Windows
-
-Create Desktop / Start Menu shortcuts after packaging:
+Create desktop and app-menu shortcuts (automatically builds the Tauri app if missing):
 
 ```bash
-npm run shortcut
+npm run shortcut                   # Desktop + Start Menu (Windows) or /Applications + Desktop alias (macOS)
+npm run shortcut -- --build        # Force rebuild before creating/updating shortcuts
+npm run shortcut -- --desktop      # Desktop shortcut/alias only
+npm run shortcut -- --startmenu    # Start Menu shortcut only (Windows)
+npm run shortcut -- --applications # Install into /Applications only (macOS)
 ```
 
-### macOS
+### Clean Build
 
-Drag `GitSangam.app` into `/Applications`. The app is unsigned by default, so the first launch needs right-click → **Open**. To sign and notarize, set `MACOS_SIGN_IDENTITY` (and `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` for notarization) before running `npm run package:mac`.
+```bash
+npm run clean                      # Remove dist and Rust build artifacts (src-tauri/target)
+npm run clean -- --keep-rust       # Remove dist/ bundles while keeping Rust target cache
+```
+
+### macOS Notes
+
+The `.app` bundle built locally under `src-tauri/target/release/bundle/macos/GitSangam.app` is unsigned by default, so the first launch may require right-click → **Open**.
 
 You can open a workspace directly by passing a folder (`GitSangam <folder>`), or on macOS by dropping a folder onto the Dock icon.
 

@@ -1,3 +1,4 @@
+import { ContextMenu } from './ContextMenu';
 import { RepoStar, StarredOnlyButton } from './StarControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -500,11 +501,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       </div>
 
       {fileContextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <ContextMenu x={fileContextMenu.x} y={fileContextMenu.y}>
           <button
             className="context-menu-item"
             onClick={() => {
@@ -651,15 +648,11 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
           >
             <Terminal size={14} /> Open Terminal Here
           </button>
-        </div>
+        </ContextMenu>
       )}
 
       {repoContextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: repoContextMenu.x, top: repoContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <ContextMenu x={repoContextMenu.x} y={repoContextMenu.y}>
           <button
             className="context-menu-item"
             onClick={() => {
@@ -825,7 +818,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
           >
             <Copy size={14} /> Copy Repo Path
           </button>
-        </div>
+        </ContextMenu>
       )}
     </div>
   );

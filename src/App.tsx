@@ -53,6 +53,7 @@ const DiffPane = lazy(() =>
   import('./components/DiffPane').then((m) => ({ default: m.DiffPane }))
 );
 import { FileExplorerSidebar } from './components/FileExplorerSidebar';
+import { MessageBoxHost } from './components/MessageBoxHost';
 import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
 import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
@@ -2725,6 +2726,8 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      <MessageBoxHost />
     </div>
   );
 };

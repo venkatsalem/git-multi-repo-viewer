@@ -1,3 +1,4 @@
+import { ContextMenu } from './ContextMenu';
 import { StarredOnlyButton } from './StarControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -1008,11 +1009,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
         </div>
       </div>
       {commitMenu && (
-        <div
-          className="context-menu"
-          style={{ left: commitMenu.x, top: commitMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
+        <ContextMenu x={commitMenu.x} y={commitMenu.y}>
           <button
             className="context-menu-item"
             onClick={() => {
@@ -1077,7 +1074,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           >
             <Copy size={14} /> Copy Commit SHA
           </button>
-        </div>
+        </ContextMenu>
       )}
     </div>
   );
