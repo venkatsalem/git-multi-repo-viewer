@@ -26,6 +26,7 @@ import {
   RefreshCw,
   Settings,
   Timer,
+  Upload,
   X
 } from 'lucide-react';
 import {
@@ -57,6 +58,7 @@ import { MessageBoxHost } from './components/MessageBoxHost';
 import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
 import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
+import { PushRepositoriesModal } from './components/PushRepositoriesModal';
 import { RepoBranchModal } from './components/RepoBranchModal';
 import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
@@ -241,6 +243,7 @@ export const App: React.FC = () => {
   const [isScanning, setIsScanning] = useState(false);
   const [isFetchingAll, setIsFetchingAll] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
@@ -1157,6 +1160,11 @@ export const App: React.FC = () => {
     setSidebarOpen(true);
   };
 
+  const pushableRepoCount = useMemo(
+    () => scopedRepos.filter((r) => r.ahead > 0).length,
+    [scopedRepos]
+  );
+
   const handleFetchAll = async () => {
     if (isFetchingAll || scopedRepos.length === 0) return;
     setIsFetchingAll(true);
@@ -1962,6 +1970,23 @@ export const App: React.FC = () => {
 
             <button
               className="btn"
+              onClick={() => setPushModalOpen(true)}
+              disabled={repos.length === 0}
+              title={
+                pushableRepoCount > 0
+                  ? `Push Repos: ${pushableRepoCount} repo(s) have unpushed commits`
+                  : 'Push Repos: no repository has unpushed commits'
+              }
+            >
+              <Upload size={13} />
+              Push Repos
+              {pushableRepoCount > 0 && (
+                <span className="count-pill ahead">↑{pushableRepoCount}</span>
+              )}
+            </button>
+
+            <button
+              className="btn"
               onClick={() =>
                 void confirmDiscardIfDirty().then((ok) => {
                   if (ok) setBatchBranchModalOpen(true);
@@ -2624,6 +2649,14 @@ export const App: React.FC = () => {
           repos={scopedRepos}
           onRunSync={handleRunSyncRepositories}
           onClose={() => setUpdateModalOpen(false)}
+        />
+      )}
+
+      {pushModalOpen && (
+        <PushRepositoriesModal
+          repos={scopedRepos}
+          onRunPush={handlePushCommits}
+          onClose={() => setPushModalOpen(false)}
         />
       )}
 
