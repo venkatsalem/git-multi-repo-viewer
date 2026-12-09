@@ -59,6 +59,10 @@ import { SettingsModal, ThemePreference } from './components/SettingsModal';
 import { ViewMode } from './components/TreeOrListRenderer';
 import { SyncRepositoriesModal } from './components/SyncRepositoriesModal';
 import { PushRepositoriesModal } from './components/PushRepositoriesModal';
+import {
+  ErrorDetailsDialog,
+  ErrorDetailItem
+} from './components/ErrorDetailsDialog';
 import { RepoBranchModal } from './components/RepoBranchModal';
 import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
@@ -244,6 +248,11 @@ export const App: React.FC = () => {
   const [isFetchingAll, setIsFetchingAll] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [pushModalOpen, setPushModalOpen] = useState(false);
+  const [pushError, setPushError] = useState<{
+    title: string;
+    summary?: string;
+    items: ErrorDetailItem[];
+  } | null>(null);
   const [batchBranchModalOpen, setBatchBranchModalOpen] = useState(false);
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
@@ -1619,38 +1628,44 @@ export const App: React.FC = () => {
       const succeeded = results.filter((r) => r.ok);
       const failed = results.filter((r) => !r.ok);
 
-      if (results.length === 1) {
-        const single = results[0];
-        if (single.ok) {
-          showToast('success', `${single.repoName}: ${single.summary}`);
-        } else {
-          showToast(
-            'error',
-            `${single.repoName} push failed: ${single.error || 'Unknown error'}`
-          );
-        }
-      } else if (failed.length === 0) {
+      if (failed.length === 0) {
         showToast(
           'success',
-          `Pushed ${succeeded.length}/${results.length} repositories.`
-        );
-      } else if (succeeded.length === 0) {
-        showToast(
-          'error',
-          `Push failed for ${failed.length} repositories: ${failed[0]?.error || 'Unknown error'}`
+          results.length === 1
+            ? `${results[0].repoName}: ${results[0].summary}`
+            : `Pushed ${succeeded.length}/${results.length} repositories.`
         );
       } else {
-        showToast(
-          'error',
-          `Pushed ${succeeded.length}/${results.length} repos (${failed.length} failed: ${failed[0]?.error || 'Unknown error'})`
-        );
+        // Errors must be seen and copyable: blocking dialog, not a toast.
+        setPushError({
+          title:
+            failed.length === 1 && results.length === 1
+              ? `Push failed: ${failed[0].repoName}`
+              : `Push failed for ${failed.length} of ${results.length} repositories`,
+          summary:
+            succeeded.length > 0
+              ? `${succeeded.length} repo(s) pushed successfully; ${failed.length} failed.`
+              : undefined,
+          items: failed.map((r) => ({
+            title: `${r.repoName} (${r.repoPath})`,
+            detail: r.error?.trim() || 'Unknown error'
+          }))
+        });
       }
 
       await refreshWorkspace(rootPath, true);
       return results;
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Push failed';
-      showToast('error', message);
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : 'Push failed';
+      setPushError({
+        title: 'Push failed',
+        items: [{ title: 'Unexpected error', detail: message }]
+      });
       return targets.map((t) => ({
         repoId: t.repoId,
         repoName: t.repoName,
@@ -2764,6 +2779,15 @@ export const App: React.FC = () => {
               });
             }
           }}
+        />
+      )}
+
+      {pushError && (
+        <ErrorDetailsDialog
+          title={pushError.title}
+          summary={pushError.summary}
+          items={pushError.items}
+          onClose={() => setPushError(null)}
         />
       )}
 
