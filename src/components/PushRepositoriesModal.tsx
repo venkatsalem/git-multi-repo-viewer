@@ -2,15 +2,19 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   GitBranch,
   Upload,
   X
 } from 'lucide-react';
 import {
+  PushPreviewItem,
   PushResultItem,
   PushTarget,
   RepoSummary
 } from '../../shared/types';
+import { PushCommitList } from './PushCommitList';
 
 interface PushRepositoriesModalProps {
   /** Every repo in scope; the modal itself filters down to the pushable ones. */
@@ -46,6 +50,52 @@ export const PushRepositoriesModal: React.FC<PushRepositoriesModalProps> = ({
   }, [isRunning, onClose]);
 
   const pushable = useMemo(() => repos.filter((r) => r.ahead > 0), [repos]);
+
+  // Commits that would be pushed, per repo. Reloaded whenever a repo's HEAD or
+  // ahead count changes (e.g. after a push refreshes the workspace).
+  const [previews, setPreviews] = useState<Map<string, PushPreviewItem>>(
+    () => new Map()
+  );
+  const [previewsLoading, setPreviewsLoading] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const pushableKey = pushable
+    .map((r) => `${r.id}:${r.headSha}:${r.ahead}`)
+    .join('|');
+
+  useEffect(() => {
+    if (pushable.length === 0) {
+      setPreviews(new Map());
+      return;
+    }
+    let cancelled = false;
+    setPreviewsLoading(true);
+    window.gitViewer
+      .getPushPreview(
+        pushable.map((r) => ({ repoId: r.id, repoName: r.name, repoPath: r.path }))
+      )
+      .then((res) => {
+        if (!cancelled) setPreviews(new Map(res.map((p) => [p.repoId, p])));
+      })
+      .catch(() => {
+        if (!cancelled) setPreviews(new Map());
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pushableKey]);
+
+  const toggleCollapsed = (repoId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(repoId)) next.delete(repoId);
+      else next.add(repoId);
+      return next;
+    });
+  };
   const selected = useMemo(
     () => pushable.filter((r) => !excludedRepoIds.has(r.id)),
     [pushable, excludedRepoIds]
@@ -147,6 +197,24 @@ export const PushRepositoriesModal: React.FC<PushRepositoriesModalProps> = ({
                   >
                     None
                   </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => setCollapsedIds(new Set())}
+                    title="Show the commits of every repo"
+                  >
+                    Expand
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() =>
+                      setCollapsedIds(new Set(pushable.map((r) => r.id)))
+                    }
+                    title="Hide the commit lists"
+                  >
+                    Collapse
+                  </button>
                   {divergedCount > 0 && (
                     <button
                       type="button"
@@ -176,13 +244,30 @@ export const PushRepositoriesModal: React.FC<PushRepositoriesModalProps> = ({
                 upstream.
               </div>
             ) : (
-              <div className="update-repo-list">
+              <div className="update-repo-list" style={{ maxHeight: '52vh' }}>
                 {pushable.map((repo) => {
                   const checked = !excludedRepoIds.has(repo.id);
                   const diverged = repo.behind > 0;
+                  const collapsed = collapsedIds.has(repo.id);
+                  const preview = previews.get(repo.id);
                   return (
+                    <div key={repo.id} className="push-repo-block">
+                    <div className="push-repo-line">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 22, height: 22, flexShrink: 0 }}
+                      onClick={() => toggleCollapsed(repo.id)}
+                      title={collapsed ? 'Show commits' : 'Hide commits'}
+                    >
+                      {collapsed ? (
+                        <ChevronRight size={14} />
+                      ) : (
+                        <ChevronDown size={14} />
+                      )}
+                    </button>
                     <label
-                      key={repo.id}
+                      style={{ flex: 1, minWidth: 0 }}
                       className={`update-repo-row ${checked ? '' : 'excluded'}`}
                       title={
                         diverged
@@ -230,6 +315,14 @@ export const PushRepositoriesModal: React.FC<PushRepositoriesModalProps> = ({
                         ↑{repo.ahead}
                       </span>
                     </label>
+                    </div>
+                    {!collapsed &&
+                      (preview ? (
+                        <PushCommitList item={preview} />
+                      ) : previewsLoading ? (
+                        <div className="push-commit-note">Loading commits...</div>
+                      ) : null)}
+                    </div>
                   );
                 })}
               </div>

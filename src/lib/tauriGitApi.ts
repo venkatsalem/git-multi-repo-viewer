@@ -22,6 +22,7 @@ import type {
   GitRemoteActionResult,
   IgnoreFileResult,
   MessageBoxRequest,
+  PushPreviewItem,
   PushResultItem,
   RepoBatchResultItem,
   RepoDetails,
@@ -237,6 +238,8 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     remoteAction: (repoPath, action) =>
       invoke<GitRemoteActionResult>("remote_action", { repoPath, action }),
     pushCommits: (targets) => invoke<PushResultItem[]>("push_commits", { targets }),
+    getPushPreview: (targets) =>
+      invoke<PushPreviewItem[]>("get_push_preview", { targets }),
     fetchAllRepos: (repos) => invoke<RepoBatchResultItem[]>("fetch_all_repos", { repos }),
     syncRepositories: (repos, options) =>
       invoke<RepoBatchResultItem[]>("sync_repositories", { repos, options }),

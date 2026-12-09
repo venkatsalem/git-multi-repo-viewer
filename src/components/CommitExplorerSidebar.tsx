@@ -1,5 +1,6 @@
 import { ContextMenu } from './ContextMenu';
 import { StarredOnlyButton } from './StarControls';
+import { PushPreviewDialog } from './PushPreviewDialog';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
@@ -235,8 +236,8 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   const [isCherryPicking, setIsCherryPicking] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
   const [branchRefreshTick, setBranchRefreshTick] = useState(0);
-  const [pendingPushPlan, setPendingPushPlan] = useState<{
-    items: PlannedRepoPush[];
+  const [pendingPush, setPendingPush] = useState<{
+    targets: PushTarget[];
     clearCheckedOnSuccess: boolean;
   } | null>(null);
   const [filterMode, setFilterMode] = useState<CommitFilterMode>('all');
@@ -268,7 +269,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   useEffect(() => {
     setSelectedBranchRef('');
     setCheckedCommitKeys(new Set());
-    setPendingPushPlan(null);
+    setPendingPush(null);
     if (!selectedRepo) {
       setRepoBranches(null);
       return;
@@ -450,21 +451,15 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     }
   };
 
-  const executePushPlan = async (
-    items: PlannedRepoPush[],
+  const executePush = async (
+    targets: PushTarget[],
     clearCheckedOnSuccess: boolean
   ) => {
-    if (items.length === 0 || isPushing) return;
+    if (targets.length === 0 || isPushing) return;
     setIsPushing(true);
     try {
-      const targets: PushTarget[] = items.map((item) => ({
-        repoId: item.repoId,
-        repoName: item.repoName,
-        repoPath: item.repoPath,
-        commitSha: item.isFullBranchPush ? undefined : item.targetCommit.sha
-      }));
       const results = await onPushCommits(targets);
-      setPendingPushPlan(null);
+      setPendingPush(null);
       if (selectedRepo && selectedBranchRef) {
         setBranchRefreshTick((t) => t + 1);
       }
@@ -491,36 +486,33 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     }
   };
 
+  /** Never pushes directly: opens the preview listing every commit first. */
   const requestPushPlan = (
     items: PlannedRepoPush[],
     clearCheckedOnSuccess: boolean
   ) => {
     if (items.length === 0 || isPushing) return;
-    const hasExtraAncestors = items.some((p) => p.extraAncestors.length > 0);
-    if (hasExtraAncestors) {
-      setPendingPushPlan({ items, clearCheckedOnSuccess });
-      return;
-    }
-    void executePushPlan(items, clearCheckedOnSuccess);
+    setPendingPush({
+      targets: items.map((item) => ({
+        repoId: item.repoId,
+        repoName: item.repoName,
+        repoPath: item.repoPath,
+        commitSha: item.isFullBranchPush ? undefined : item.targetCommit.sha
+      })),
+      clearCheckedOnSuccess
+    });
   };
 
-  const handlePushAllAhead = async () => {
+  const handlePushAllAhead = () => {
     if (aheadRepos.length === 0 || isPushing) return;
-    setIsPushing(true);
-    try {
-      const targets: PushTarget[] = aheadRepos.map((r) => ({
+    setPendingPush({
+      targets: aheadRepos.map((r) => ({
         repoId: r.id,
         repoName: r.name,
         repoPath: r.path
-      }));
-      await onPushCommits(targets);
-      setPendingPushPlan(null);
-      if (selectedRepo && selectedBranchRef) {
-        setBranchRefreshTick((t) => t + 1);
-      }
-    } finally {
-      setIsPushing(false);
-    }
+      })),
+      clearCheckedOnSuccess: false
+    });
   };
 
   const toggleDir = (dirKey: string) => {
@@ -703,7 +695,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
           <button
             className="btn-push"
             disabled={isPushing || isCherryPicking}
-            onClick={() => void handlePushAllAhead()}
+            onClick={handlePushAllAhead}
             title={
               aheadRepos.length === 1
                 ? `Push all ${totalAheadCount} unpushed commit(s) in ${aheadRepos[0].name}`
@@ -731,7 +723,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
               disabled={isCherryPicking || isPushing}
               onClick={() => {
                 setCheckedCommitKeys(new Set());
-                setPendingPushPlan(null);
+                setPendingPush(null);
               }}
             >
               Clear
@@ -774,45 +766,18 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
         </div>
       )}
 
-      {pendingPushPlan && (
-        <div className="push-confirm-bar">
-          <div className="push-confirm-text">
-            {pendingPushPlan.items.map((item) => (
-              <div key={item.repoId}>
-                <strong>{item.repoName}</strong>: push up to{' '}
-                <span className="sha-pill">{item.targetCommit.shortSha}</span> (
-                {item.includedCount}{' '}
-                {item.includedCount === 1 ? 'commit' : 'commits'}
-                {item.extraAncestors.length > 0
-                  ? `, including ${item.extraAncestors.length} earlier unpushed`
-                  : ''}
-                )
-              </div>
-            ))}
-          </div>
-          <div className="push-confirm-actions">
-            <button
-              className="mini-btn"
-              disabled={isPushing}
-              onClick={() => setPendingPushPlan(null)}
-            >
-              Cancel
-            </button>
-            <button
-              className="btn-push"
-              disabled={isPushing}
-              onClick={() =>
-                void executePushPlan(
-                  pendingPushPlan.items,
-                  pendingPushPlan.clearCheckedOnSuccess
-                )
-              }
-            >
-              <Upload size={11} />
-              {isPushing ? 'Pushing...' : 'Confirm Push'}
-            </button>
-          </div>
-        </div>
+      {pendingPush && (
+        <PushPreviewDialog
+          targets={pendingPush.targets}
+          isPushing={isPushing}
+          onConfirm={() =>
+            void executePush(
+              pendingPush.targets,
+              pendingPush.clearCheckedOnSuccess
+            )
+          }
+          onCancel={() => setPendingPush(null)}
+        />
       )}
 
       <div className="split-vertical">

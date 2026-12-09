@@ -1453,6 +1453,119 @@ pub fn push_commits(targets: Vec<PushTarget>) -> Result<Vec<PushResultItem>, Str
     Ok(results)
 }
 
+const PUSH_PREVIEW_MAX_COMMITS: usize = 300;
+
+/// Lists exactly what `push_commits` would send for one target: the commits
+/// in `@{u}..<tip>`, where tip is HEAD or the selected commit.
+fn preview_one_push(target: &PushTarget) -> Result<PushPreviewItem, String> {
+    let repo = &target.repo_path;
+    let branch = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])?
+        .trim()
+        .to_string();
+    if branch.is_empty() || branch == "HEAD" {
+        return Err("Cannot push: repository is in detached HEAD state.".to_string());
+    }
+    let upstream = run_git(
+        repo,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .map_err(|_| format!("No upstream branch configured for '{}'.", branch))?
+    .trim()
+    .to_string();
+
+    let tip = match target.commit_sha.as_deref() {
+        None => "HEAD".to_string(),
+        Some(sha) => {
+            let safe = assert_safe_ref(sha, "commit")?;
+            if run_git(repo, &["merge-base", "--is-ancestor", &safe, "HEAD"]).is_err() {
+                return Err("Selected commit is not on the current branch.".to_string());
+            }
+            safe
+        }
+    };
+    let range = format!("@{{u}}..{}", tip);
+
+    let total = run_git(repo, &["rev-list", "--count", &range])?
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(0);
+    let limit = PUSH_PREVIEW_MAX_COMMITS.to_string();
+    let log_out = run_git(
+        repo,
+        &[
+            "log",
+            "-n",
+            &limit,
+            "--date-order",
+            "--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1e",
+            &range,
+            "--",
+        ],
+    )?;
+
+    let mut commits = Vec::new();
+    for record in log_out.split('') {
+        let trimmed = record.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = trimmed.split('').collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        commits.push(PushPreviewCommit {
+            sha: fields[0].trim().to_string(),
+            short_sha: fields[1].trim().to_string(),
+            author: fields[2].to_string(),
+            date_iso: fields[3].to_string(),
+            subject: fields[4].to_string(),
+        });
+    }
+
+    let display = resolve_upstream_for_push(repo)
+        .map(|(_, _, d)| d)
+        .unwrap_or(upstream);
+    Ok(PushPreviewItem {
+        repo_id: target.repo_id.clone(),
+        repo_name: target.repo_name.clone(),
+        repo_path: target.repo_path.clone(),
+        branch,
+        upstream: display,
+        total,
+        truncated: (commits.len() as u64) < total,
+        commits,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub fn get_push_preview(targets: Vec<PushTarget>) -> Result<Vec<PushPreviewItem>, String> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    Ok(pool.install(|| {
+        targets
+            .par_iter()
+            .map(|target| match preview_one_push(target) {
+                Ok(item) => item,
+                Err(e) => PushPreviewItem {
+                    repo_id: target.repo_id.clone(),
+                    repo_name: target.repo_name.clone(),
+                    repo_path: target.repo_path.clone(),
+                    branch: String::new(),
+                    upstream: String::new(),
+                    total: 0,
+                    truncated: false,
+                    commits: Vec::new(),
+                    error: Some(e),
+                },
+            })
+            .collect()
+    }))
+}
+
 #[tauri::command]
 pub fn fetch_all_repos(repos: Vec<RepoBatchTarget>) -> Result<Vec<RepoBatchResultItem>, String> {
     let pool = rayon::ThreadPoolBuilder::new()

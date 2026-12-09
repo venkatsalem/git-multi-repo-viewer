@@ -294,6 +294,34 @@ pub struct PushResultItem {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPreviewCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub author: String,
+    pub date_iso: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPreviewItem {
+    pub repo_id: String,
+    pub repo_name: String,
+    pub repo_path: String,
+    pub branch: String,
+    /// Where the push goes, e.g. "origin/main".
+    pub upstream: String,
+    /// Total commits that would be pushed (may exceed `commits.len()`).
+    pub total: u64,
+    pub truncated: bool,
+    /// Newest first.
+    pub commits: Vec<PushPreviewCommit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncRepoOptions {

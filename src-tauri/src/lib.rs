@@ -59,6 +59,7 @@ pub fn run() {
             git_core::get_skip_worktree_files,
             git_core::remote_action,
             git_core::push_commits,
+            git_core::get_push_preview,
             git_core::fetch_all_repos,
             git_core::sync_repositories,
             git_core::get_repo_branches,

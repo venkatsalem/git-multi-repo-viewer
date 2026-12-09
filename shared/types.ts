@@ -203,6 +203,29 @@ export interface PushResultItem {
   error?: string;
 }
 
+export interface PushPreviewCommit {
+  sha: string;
+  shortSha: string;
+  author: string;
+  dateIso: string;
+  subject: string;
+}
+
+export interface PushPreviewItem {
+  repoId: string;
+  repoName: string;
+  repoPath: string;
+  branch: string;
+  /** Where the push goes, e.g. "origin/main". */
+  upstream: string;
+  /** Total commits that would be pushed (may exceed commits.length). */
+  total: number;
+  truncated: boolean;
+  /** Newest first. */
+  commits: PushPreviewCommit[];
+  error?: string;
+}
+
 export type SyncStrategy = 'merge' | 'rebase' | 'ff-only';
 
 export interface SyncRepoOptions {

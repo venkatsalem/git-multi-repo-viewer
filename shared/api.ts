@@ -22,6 +22,7 @@ import type {
   IgnoreFileResult,
   IgnoreTarget,
   MessageBoxRequest,
+  PushPreviewItem,
   PushResultItem,
   PushTarget,
   RepoBatchResultItem,
@@ -97,6 +98,7 @@ export interface GitViewerApi {
     action: "fetch" | "pull" | "push"
   ) => Promise<GitRemoteActionResult>;
   pushCommits: (targets: PushTarget[]) => Promise<PushResultItem[]>;
+  getPushPreview: (targets: PushTarget[]) => Promise<PushPreviewItem[]>;
   fetchAllRepos: (repos: RepoBatchTarget[]) => Promise<RepoBatchResultItem[]>;
   syncRepositories: (
     repos: RepoBatchTarget[],

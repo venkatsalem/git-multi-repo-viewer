@@ -2275,3 +2275,84 @@ textarea.adv-input {
 .other-repos-row:hover {
   color: var(--text-primary);
 }
+
+/* Push preview: commits that would be pushed */
+.push-commit-list {
+  border-top: 1px solid var(--subtle-divider);
+  background: var(--bg-panel);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.push-commit-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 10px;
+  font-size: 0.846rem;
+}
+
+.push-commit-row:hover {
+  background: var(--bg-hover);
+}
+
+.push-commit-sha {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-family: var(--font-editor, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  user-select: text;
+}
+
+.push-commit-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  user-select: text;
+}
+
+.push-commit-meta {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.push-commit-note {
+  padding: 6px 10px;
+  font-size: 0.846rem;
+  color: var(--text-muted);
+}
+
+.push-preview-repo {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-root);
+  overflow: hidden;
+}
+
+.push-preview-repo-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.push-repo-block {
+  border-bottom: 1px solid var(--subtle-divider);
+}
+
+.push-repo-block:last-child {
+  border-bottom: none;
+}
+
+.push-repo-line {
+  display: flex;
+  align-items: center;
+  padding-left: 4px;
+}
+
+.push-repo-line .update-repo-row {
+  border-bottom: none;
+}
