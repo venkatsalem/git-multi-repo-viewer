@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2540"/>
+      <stop offset="1" stop-color="#0e1424"/>
+    </linearGradient>
+    <linearGradient id="glyph" gradientUnits="userSpaceOnUse" x1="240" y1="200" x2="780" y2="820">
+      <stop offset="0" stop-color="#7db3ff"/>
+      <stop offset="1" stop-color="#4c8dff"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded tile with a small margin, like the previous icon -->
+  <rect x="48" y="48" width="928" height="928" rx="212" fill="url(#tile)"/>
+  <rect x="48" y="48" width="928" height="928" rx="212" fill="none" stroke="#2a3658" stroke-width="6"/>
+  <!-- Branch glyph: three nodes, one trunk, one branch that merges into it -->
+  <g fill="none" stroke="url(#glyph)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="332" cy="292" r="88"/>
+    <circle cx="692" cy="292" r="88"/>
+    <circle cx="332" cy="732" r="88"/>
+    <path d="M332 380 V644"/>
+    <path d="M692 380 V428 a96 96 0 0 1 -96 96 H428 a96 96 0 0 0 -96 96"/>
+  </g>
+</svg>
