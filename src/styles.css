@@ -929,7 +929,10 @@ textarea {
   border: 1px solid var(--border-strong);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   font-size: 0.962rem;
-  z-index: 100;
+  /* Above modal backdrops/dialogs, below context menus and the blocking error
+     dialog. Informational only, so it must not intercept clicks. */
+  z-index: 255;
+  pointer-events: none;
 }
 
 .toast.error {

@@ -1211,7 +1211,11 @@ export const App: React.FC = () => {
       targetRepos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
       options
     );
-    await refreshWorkspace(rootPath, true);
+    // Let the modal show its results and close right away; the full rescan only
+    // feeds the repository list behind it. Commit history is only needed when
+    // the Commits tab or a baseline is visible.
+    const loadCommits = activeTab === 'commits' || baselineTimestamp !== null;
+    void refreshWorkspace(rootPath, loadCommits);
     return results;
   };
 
@@ -1653,7 +1657,11 @@ export const App: React.FC = () => {
         });
       }
 
-      await refreshWorkspace(rootPath, true);
+      // Results (and any blocking error dialog) must not wait for the
+      // workspace rescan; that is what made the push dialog linger after the
+      // success toast. Refresh behind the dialog instead.
+      const loadCommits = activeTab === 'commits' || baselineTimestamp !== null;
+      void refreshWorkspace(rootPath, loadCommits);
       return results;
     } catch (err) {
       const message =
