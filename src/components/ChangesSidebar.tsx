@@ -111,6 +111,7 @@ interface ChangesSidebarProps {
   onOpenStash: (repo?: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
   onAmendLastCommit: (repo: RepoSummary) => void;
+  onOpenResetRepo: (repo: RepoSummary) => void;
   onOpenFileHistory: (repo: RepoSummary, filePath: string, tab?: 'history' | 'blame') => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
@@ -180,6 +181,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenStash,
   onOpenTags,
   onAmendLastCommit,
+  onOpenResetRepo,
   onOpenFileHistory,
   onOpenBranchCompare,
   onCopyCommitPlan,
@@ -1779,6 +1781,17 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <PenLine size={14} /> Amend Last Commit...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenResetRepo(repo);
+            }}
+          >
+            <RotateCcw size={14} /> Reset Branch...
           </button>
 
           <button

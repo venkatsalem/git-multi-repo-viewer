@@ -16,6 +16,7 @@ import {
   GitCompare,
   List,
   RefreshCw,
+  RotateCcw,
   Search,
   SquareMinus,
   SquarePlus,
@@ -71,6 +72,7 @@ interface FileExplorerSidebarProps {
   onOpenStash: (repo: RepoSummary) => void;
   onOpenTags: (repo: RepoSummary) => void;
   onAmendLastCommit: (repo: RepoSummary) => void;
+  onOpenResetRepo: (repo: RepoSummary) => void;
   starredIds: Set<string>;
   starredOnly: boolean;
   onToggleStar: (repo: RepoSummary) => void;
@@ -105,6 +107,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
   onOpenStash,
   onOpenTags,
   onAmendLastCommit,
+  onOpenResetRepo,
   starredIds,
   starredOnly,
   onToggleStar,
@@ -706,6 +709,17 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             }}
           >
             <PenLine size={14} /> Amend Last Commit...
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const repo = repoContextMenu.repo;
+              setRepoContextMenu(null);
+              onOpenResetRepo(repo);
+            }}
+          >
+            <RotateCcw size={14} /> Reset Branch...
           </button>
 
           <button

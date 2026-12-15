@@ -69,6 +69,7 @@ import { RepoInfoModal } from './components/RepoInfoModal';
 import { StashModal } from './components/StashModal';
 import { TagsModal, TagTarget } from './components/TagsModal';
 import { AmendModal } from './components/AmendModal';
+import { ResetRepoModal } from './components/ResetRepoModal';
 import { FileHistoryModal } from './components/FileHistoryModal';
 import type { RepoActionContext } from './components/repoActionContext';
 import { resetBranchToCommit, revertCommitFlow } from './utils/commitActions';
@@ -258,6 +259,7 @@ export const App: React.FC = () => {
   const [infoTargetRepo, setInfoTargetRepo] = useState<RepoSummary | null>(null);
   const [stashTargetPath, setStashTargetPath] = useState<string | null>(null);
   const [amendTargetPath, setAmendTargetPath] = useState<string | null>(null);
+  const [resetTargetPath, setResetTargetPath] = useState<string | null>(null);
   const [fileHistoryTarget, setFileHistoryTarget] = useState<{
     repoPath: string;
     filePath: string;
@@ -2480,6 +2482,7 @@ export const App: React.FC = () => {
               }
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
+              onOpenResetRepo={(repo) => setResetTargetPath(repo.path)}
               onOpenFileHistory={(repo, filePath, tab = 'history') =>
                 setFileHistoryTarget({ repoPath: repo.path, filePath, tab })
               }
@@ -2551,6 +2554,7 @@ export const App: React.FC = () => {
               onOpenStash={(repo) => setStashTargetPath(repo.path)}
               onOpenTags={(repo) => setTagsTarget({ repoPath: repo.path, target: null })}
               onAmendLastCommit={(repo) => setAmendTargetPath(repo.path)}
+              onOpenResetRepo={(repo) => setResetTargetPath(repo.path)}
               onOpenFileHistory={(repo, filePath, tab = 'history') =>
                 setFileHistoryTarget({ repoPath: repo.path, filePath, tab })
               }
@@ -2823,6 +2827,15 @@ export const App: React.FC = () => {
           repo={orderedRepos.find((r) => r.path === amendTargetPath)!}
           ctx={repoActionCtx}
           onClose={() => setAmendTargetPath(null)}
+        />
+      )}
+
+      {resetTargetPath && orderedRepos.some((r) => r.path === resetTargetPath) && (
+        <ResetRepoModal
+          key={resetTargetPath}
+          repo={orderedRepos.find((r) => r.path === resetTargetPath)!}
+          ctx={repoActionCtx}
+          onClose={() => setResetTargetPath(null)}
         />
       )}
 
