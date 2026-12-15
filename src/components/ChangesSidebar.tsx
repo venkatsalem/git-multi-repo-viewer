@@ -41,7 +41,12 @@ import {
   PenLine,
   Tag
 } from 'lucide-react';
-import { ChangedFile, IgnoreTarget, RepoSummary } from '../../shared/types';
+import {
+  ChangedFile,
+  DiffTextMode,
+  IgnoreTarget,
+  RepoSummary
+} from '../../shared/types';
 import {
   getTreeDirKeys,
   TreeOrListRenderer,
@@ -109,6 +114,12 @@ interface ChangesSidebarProps {
   onOpenFileHistory: (repo: RepoSummary, filePath: string, tab?: 'history' | 'blame') => void;
   onOpenBranchCompare: (repo: RepoSummary) => void;
   onCopyCommitPlan: (repoScope?: RepoSummary) => void;
+  onCopyDiff: (
+    repo: RepoSummary,
+    file: ChangedFile,
+    mode: DiffTextMode
+  ) => Promise<void>;
+  onCopyCheckedDiffs: () => Promise<void>;
   onOpenRepoInNewWindow: (repoPath: string) => void;
   onReorderRepo: (
     sourceRepoId: string,
@@ -172,6 +183,8 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   onOpenFileHistory,
   onOpenBranchCompare,
   onCopyCommitPlan,
+  onCopyDiff,
+  onCopyCheckedDiffs,
   onOpenRepoInNewWindow,
   onReorderRepo,
   starredIds,
@@ -877,20 +890,6 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                   >
                     <Info size={12} />
                   </button>
-                  {repo.changes.length > 0 && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Copy AI commit prompt for this repo"
-                      style={{ padding: 2 }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onCopyCommitPlan(repo);
-                      }}
-                    >
-                      <ClipboardList size={12} />
-                    </button>
-                  )}
                   <span style={{ flex: 1 }} />
                   {baselineChanged && (
                     <span
@@ -1357,11 +1356,12 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           </button>
           <button
             className="btn"
-            disabled={repos.length === 0}
-            onClick={() => onCopyCommitPlan()}
-            title="Copy structured commit / hold prompt for an AI assistant to clipboard"
+            disabled={checkedSummary.fileCount === 0}
+            onClick={() => void onCopyCheckedDiffs()}
+            title="Copy unified diff (git diff HEAD) for checked files"
           >
-            <ClipboardList size={12} /> Prompt
+            <Copy size={12} /> Copy Diff
+            {checkedSummary.fileCount > 0 ? ` (${checkedSummary.fileCount})` : ''}
           </button>
         </div>
 
@@ -1404,6 +1404,23 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }}
           >
             <Eye size={14} /> View Diff
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, file, section } = contextMenu;
+              const mode: DiffTextMode =
+                section === 'staged'
+                  ? 'staged'
+                  : file.staged
+                    ? 'working'
+                    : 'head';
+              setContextMenu(null);
+              void onCopyDiff(repo, file, mode);
+            }}
+          >
+            <Copy size={14} /> Copy Diff
           </button>
 
           {(!contextMenu.file.staged || contextMenu.file.unstaged) && (

@@ -204,6 +204,8 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     listRepoFiles: (repoPath) => invoke<FileEntry[]>("list_repo_files", { repoPath }),
     getRepoRefs: (repoPath) => invoke<RepoRefs>("get_repo_refs", { repoPath }),
     getDiff: (left, right) => invoke<DiffContentResult>("get_diff", { left, right }),
+    getDiffText: (repoPath, paths, untrackedPaths, mode) =>
+      invoke<string>("get_diff_text", { repoPath, paths, untrackedPaths, mode }),
     readFile: (repoPath, filePath) =>
       invoke<FileContentResult>("read_file", { repoPath, filePath }),
     stageFiles: (repoPath, paths) => invoke("stage_files", { repoPath, paths }),

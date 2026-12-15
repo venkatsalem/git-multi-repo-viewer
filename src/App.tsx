@@ -33,6 +33,7 @@ import {
   ChangedFile,
   CommitFileChange,
   CommitInfo,
+  DiffTextMode,
   IgnoreTarget,
   PushResultItem,
   PushTarget,
@@ -1740,6 +1741,98 @@ export const App: React.FC = () => {
     showToast('success', 'Copied commit / hold prompt to clipboard.');
   };
 
+  const copyDiffsToClipboard = async (
+    groups: Array<{
+      repo: RepoSummary;
+      paths: string[];
+      untrackedPaths: string[];
+    }>,
+    mode: DiffTextMode
+  ) => {
+    try {
+      const sections: Array<{ repo: RepoSummary; text: string }> = [];
+      let fileCount = 0;
+      for (const group of groups) {
+        const text = await window.gitViewer.getDiffText(
+          group.repo.path,
+          group.paths,
+          group.untrackedPaths,
+          mode
+        );
+        const trimmed = text.replace(/\s+$/, '');
+        if (trimmed) {
+          sections.push({ repo: group.repo, text: trimmed });
+          fileCount += group.paths.length + group.untrackedPaths.length;
+        }
+      }
+      if (sections.length === 0) {
+        showToast('error', 'No diff to copy for the selected file(s).');
+        return;
+      }
+      const output =
+        groups.length > 1
+          ? sections
+              .map(
+                (section) =>
+                  `# Repo: ${section.repo.name} (${section.repo.path})\n${section.text}`
+              )
+              .join('\n\n')
+          : sections[0].text;
+      await navigator.clipboard.writeText(`${output}\n`);
+      showToast(
+        'success',
+        `Copied diff for ${fileCount} file${fileCount === 1 ? '' : 's'}.`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Failed to copy diff'
+      );
+    }
+  };
+
+  const handleCopyFileDiff = async (
+    repo: RepoSummary,
+    file: ChangedFile,
+    mode: DiffTextMode
+  ) => {
+    await copyDiffsToClipboard(
+      [
+        {
+          repo,
+          paths: file.untracked ? [] : [file.path],
+          untrackedPaths: file.untracked ? [file.path] : []
+        }
+      ],
+      mode
+    );
+  };
+
+  const handleCopyCheckedDiffs = async () => {
+    const groups = new Map<
+      string,
+      { repo: RepoSummary; paths: string[]; untrackedPaths: string[] }
+    >();
+    for (const repo of repos) {
+      for (const file of repo.changes) {
+        const key = makeChangeKey(repo.id, file.path);
+        if (!checkedKeys.has(key) || heldKeys.has(key)) continue;
+        let group = groups.get(repo.id);
+        if (!group) {
+          group = { repo, paths: [], untrackedPaths: [] };
+          groups.set(repo.id, group);
+        }
+        if (file.untracked) group.untrackedPaths.push(file.path);
+        else group.paths.push(file.path);
+      }
+    }
+    if (groups.size === 0) {
+      showToast('error', 'No checked files to copy a diff for.');
+      return;
+    }
+    await copyDiffsToClipboard([...groups.values()], 'head');
+  };
+
   const handleStageFile = async (repo: RepoSummary, file: ChangedFile) => {
     if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.stageFiles(repo.path, [file.path]);
@@ -2394,6 +2487,8 @@ export const App: React.FC = () => {
                 openCompareSetup({ mode: 'branches', repoId: repo.id })
               }
               onCopyCommitPlan={handleCopyCommitPlan}
+              onCopyDiff={handleCopyFileDiff}
+              onCopyCheckedDiffs={handleCopyCheckedDiffs}
               onOpenRepoInNewWindow={handleOpenRepoInNewWindow}
               onReorderRepo={handleReorderRepo}
               isCommitting={isCommitting}

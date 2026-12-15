@@ -10,6 +10,7 @@ import type {
   CompareSource,
   CreateTagRequest,
   DiffContentResult,
+  DiffTextMode,
   FileBlameResult,
   FileChangedBroadcast,
   FileContentResult,
@@ -61,6 +62,12 @@ export interface GitViewerApi {
   listRepoFiles: (repoPath: string) => Promise<FileEntry[]>;
   getRepoRefs: (repoPath: string) => Promise<RepoRefs>;
   getDiff: (left: CompareSource, right: CompareSource) => Promise<DiffContentResult>;
+  getDiffText: (
+    repoPath: string,
+    paths: string[],
+    untrackedPaths: string[],
+    mode?: DiffTextMode
+  ) => Promise<string>;
   readFile: (repoPath: string, filePath: string) => Promise<FileContentResult>;
   stageFiles: (repoPath: string, paths: string[]) => Promise<void>;
   unstageFiles: (repoPath: string, paths: string[]) => Promise<void>;

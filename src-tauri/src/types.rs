@@ -125,6 +125,14 @@ pub enum CompareSource {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffTextMode {
+    Head,
+    Staged,
+    Working,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingFileMeta {

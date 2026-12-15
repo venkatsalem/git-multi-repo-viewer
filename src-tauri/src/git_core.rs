@@ -1,6 +1,6 @@
 use crate::git_runner::{
     assert_safe_ref, detect_language, run_git, run_git_bytes, run_git_for_paths, run_git_full,
-    run_git_with_input, to_posix_path, MAX_PATH_ARGS_CHARS,
+    run_git_raw, run_git_with_input, to_posix_path, MAX_PATH_ARGS_CHARS,
 };
 use crate::shell_ops::{save_last_workspace_root, AppState};
 use crate::text_file::{
@@ -918,6 +918,72 @@ pub fn get_diff(left: CompareSource, right: CompareSource) -> DiffContentResult 
         right_editable,
         right_read_only_reason,
     }
+}
+
+/// Returns unified patch text (`git diff`) for the given repo paths.
+/// Untracked files are emitted as new-file diffs via `git diff --no-index`.
+#[tauri::command]
+pub fn get_diff_text(
+    repo_path: String,
+    paths: Vec<String>,
+    untracked_paths: Vec<String>,
+    mode: Option<DiffTextMode>,
+) -> Result<String, String> {
+    let mode = mode.unwrap_or(DiffTextMode::Head);
+    let mut out = String::new();
+
+    if !paths.is_empty() {
+        let mut base_args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff"];
+        match mode {
+            DiffTextMode::Head => {
+                // An unborn branch has no HEAD; staged files are the best baseline.
+                if run_git(&repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+                    base_args.push("HEAD");
+                } else {
+                    base_args.push("--cached");
+                }
+            }
+            DiffTextMode::Staged => base_args.push("--cached"),
+            DiffTextMode::Working => {}
+        }
+        for chunk in crate::git_runner::chunk_paths(&paths) {
+            let mut args = base_args.clone();
+            args.push("--");
+            args.extend_from_slice(&chunk);
+            let (stdout, _) = run_git_full(&repo_path, &args)?;
+            out.push_str(&stdout);
+        }
+    }
+
+    if mode != DiffTextMode::Staged {
+        for path in &untracked_paths {
+            let res = run_git_raw(
+                &repo_path,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-index",
+                    "--",
+                    "/dev/null",
+                    path,
+                ],
+                None,
+            )?;
+            // `--no-index` exits 1 whenever the files differ, so stdout is the
+            // signal that a patch was produced.
+            if !res.stdout.is_empty() {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&String::from_utf8_lossy(&res.stdout));
+            } else if !res.success && !res.stderr.trim().is_empty() {
+                return Err(res.stderr.trim().to_string());
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 #[tauri::command]

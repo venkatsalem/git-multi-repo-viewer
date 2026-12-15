@@ -70,6 +70,9 @@ export type CompareSource =
   | { kind: 'rev'; repoPath: string; filePath: string; ref: string }
   | { kind: 'empty'; label?: string };
 
+/** Which `git diff` range to copy as patch text. */
+export type DiffTextMode = 'head' | 'staged' | 'working';
+
 export interface DiffContentResult {
   leftContent: string;
   rightContent: string;

@@ -46,6 +46,7 @@ pub fn run() {
             git_core::list_repo_files,
             git_core::get_repo_refs,
             git_core::get_diff,
+            git_core::get_diff_text,
             git_core::read_file,
             git_core::stage_files,
             git_core::unstage_files,
