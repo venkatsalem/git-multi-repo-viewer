@@ -63,7 +63,7 @@ jobs:
           releaseBody: |
             Pre-built GitSangam downloads.
 
-            - **Windows — portable (no admin):** download `gitsangam.exe` and run it directly. Nothing is installed.
+            - **Windows — portable (no admin):** download `gitsangam_windows_x64.exe` and run it directly. Nothing is installed.
             - **Windows — installer (no admin):** download the `-setup.exe` installer; it installs for the current user only. The `.msi` is a per-machine installer and may ask for Administrator permission.
             - **macOS (universal):** download the `.dmg`, open it, and drag GitSangam to Applications.
 
