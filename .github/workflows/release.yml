@@ -60,13 +60,17 @@ jobs:
           tagName: "${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v__VERSION__' }}"
           releaseName: "GitSangam ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v__VERSION__' }}"
           releaseBody: |
-            Pre-built GitSangam installers.
+            Pre-built GitSangam downloads.
 
-            - **Windows:** download and run the `.msi` or `-setup.exe` installer.
+            - **Windows — portable (no admin):** download `gitsangam.exe` and run it directly. Nothing is installed.
+            - **Windows — installer (no admin):** download the `-setup.exe` installer; it installs for the current user only. The `.msi` is a per-machine installer and may ask for Administrator permission.
             - **macOS (universal):** download the `.dmg`, open it, and drag GitSangam to Applications.
 
-            These builds are unsigned. On macOS, right-click GitSangam and choose **Open** the first time. On Windows, SmartScreen may show a warning because the installer is not code-signed.
+            GitSangam needs Microsoft Edge WebView2 on Windows, which is built into Windows 10 and 11. These builds are unsigned: on macOS, right-click GitSangam and choose **Open** the first time, and on Windows SmartScreen may show a warning.
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true
+          # Add the standalone gitsangam.exe to Windows releases so it can be
+          # downloaded and run without an installer or Administrator rights.
+          uploadPlainBinary: ${{ matrix.platform == 'windows-latest' }}
           args: ${{ matrix.args }}
