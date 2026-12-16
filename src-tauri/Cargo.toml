@@ -1,6 +1,6 @@
 [package]
 name = "gitsangam"
-version = "0.2.0"
+version = "1.0.0"
 description = "Cross-repository Git workbench for multi-repo commits, branch management, cherry-picking, and diffs"
 authors = ["Venkat Sadasivam"]
 edition = "2021"

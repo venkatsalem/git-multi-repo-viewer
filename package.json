@@ -1,6 +1,6 @@
 {
   "name": "gitsangam",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Cross-repository Git workbench for multi-repo commits, branch management, cherry-picking, and diffs built with Tauri, React, Rust, and Monaco",
