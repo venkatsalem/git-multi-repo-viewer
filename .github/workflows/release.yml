@@ -80,12 +80,12 @@ jobs:
           releaseBody: |
             Pre-built GitSangam downloads.
 
-            - **Windows — portable zip (no admin):** download `GitSangam_<version>_windows_portable.zip`, extract it, and run `GitSangam.exe`. Use this if the browser blocks a direct `.exe` download.
-            - **Windows — portable exe (no admin):** download `gitsangam_windows_x64.exe` and run it directly. Nothing is installed.
+            - **Windows — portable zip (no admin, WebView2 included):** download `GitSangam_<version>_windows_portable.zip`, extract the whole folder, and run `Start GitSangam.cmd`. The zip bundles a fixed WebView2 runtime, so it does not need a separate WebView2 installation or internet connection.
+            - **Windows — portable exe (no admin):** download `gitsangam_windows_x64.exe` and run it directly if Microsoft Edge WebView2 is already installed (it is built into Windows 10 and 11). Nothing is installed.
             - **Windows — installer (no admin):** download the `-setup.exe` installer; it installs for the current user only. The `.msi` is a per-machine installer and may ask for Administrator permission.
             - **macOS (universal):** download the `.dmg`, open it, and drag GitSangam to Applications.
 
-            GitSangam needs Microsoft Edge WebView2 on Windows, which is built into Windows 10 and 11. These builds are unsigned: a zip avoids browser download blocking, but Windows may still show a SmartScreen warning when running the exe (choose More info → Run anyway), and Smart App Control may block unsigned apps. On macOS, right-click GitSangam and choose **Open** the first time.
+            These builds are unsigned: a zip avoids browser download blocking, but Windows may still show a SmartScreen warning when running the exe (choose More info → Run anyway), and Smart App Control may block unsigned apps. On macOS, right-click GitSangam and choose **Open** the first time.
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true
@@ -94,26 +94,74 @@ jobs:
           uploadPlainBinary: ${{ matrix.platform == 'windows-latest' }}
           args: ${{ matrix.args }}
 
-      - name: Package portable Windows zip
+      - name: Package portable Windows zip with WebView2
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+
+          # Resolve the current fixed-version x64 WebView2 runtime from Microsoft.
+          $page = (Invoke-WebRequest -UseBasicParsing 'https://developer.microsoft.com/en-us/microsoft-edge/webview2/').Content
+          $decoded = $page.Replace('\u002F', '/')
+          $match = [regex]::Match($decoded, 'https://[^"\s]+Microsoft\.WebView2\.FixedVersionRuntime\.(?<ver>[0-9.]+)\.x64\.cab')
+          if (-not $match.Success) {
+            throw 'Could not find the WebView2 fixed runtime x64 download URL.'
+          }
+          Write-Host "WebView2 fixed runtime $($match.Groups['ver'].Value): $($match.Value)"
+          $cab = 'webview2-fixed.cab'
+          curl.exe -L --fail --retry 3 -o $cab $match.Value
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to download the WebView2 fixed runtime.'
+          }
+
+          $extract = 'webview2-extract'
+          New-Item -ItemType Directory -Path $extract -Force | Out-Null
+          & "$env:WINDIR\System32\expand.exe" $cab -F:* $extract | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to extract the WebView2 fixed runtime.'
+          }
+
           $stage = 'portable-zip'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $runtimeDest = Join-Path $stage 'WebView2Runtime'
+          $runtimeRoot = Get-ChildItem -Path $extract -Directory |
+            Where-Object { $_.Name -like 'Microsoft.WebView2.FixedVersionRuntime*' } |
+            Select-Object -First 1
+          if (-not $runtimeRoot) {
+            $runtimeRoot = Get-ChildItem -Path $extract -Directory | Select-Object -First 1
+          }
+          if ($runtimeRoot) {
+            Copy-Item -Recurse $runtimeRoot.FullName $runtimeDest
+          } else {
+            New-Item -ItemType Directory -Path $runtimeDest -Force | Out-Null
+            Copy-Item -Path (Join-Path $extract '*') -Destination $runtimeDest -Recurse -Force
+          }
+
           Copy-Item 'src-tauri/target/release/gitsangam.exe' (Join-Path $stage 'GitSangam.exe')
           @(
-            'GitSangam portable for Windows',
+            '@echo off',
+            'setlocal',
+            'set "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=%~dp0WebView2Runtime"',
+            'start "" "%~dp0GitSangam.exe" %*'
+          ) | Set-Content (Join-Path $stage 'Start GitSangam.cmd') -Encoding ASCII
+          @(
+            'GitSangam portable for Windows (WebView2 included)',
             '',
-            '1. Extract this zip folder.',
-            '2. Run GitSangam.exe. No installer or Administrator permission is needed.',
+            '1. Extract this whole zip folder.',
+            '2. Run Start GitSangam.cmd.',
+            '',
+            'Start GitSangam.cmd launches GitSangam.exe using the bundled WebView2Runtime folder, so you do not need to install WebView2 or have an internet connection.',
+            'Running GitSangam.exe directly also works when Microsoft Edge WebView2 is already installed on the PC.',
+            'No installer or Administrator permission is needed.',
             '',
             'These builds are unsigned. If Windows shows "Windows protected your PC", click More info, then Run anyway.',
             'If Smart App Control is on and blocks the app, unsigned apps cannot run unless Smart App Control is turned off or the app is signed.'
           ) | Set-Content (Join-Path $stage 'README.txt') -Encoding UTF8
+
           $zip = "GitSangam_${version}_windows_portable.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
           gh release upload $env:RELEASE_TAG $zip --clobber
