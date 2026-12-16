@@ -51,23 +51,41 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            if [ -z "$TAG" ]; then
+              VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+              TAG="v$VERSION"
+            fi
+          else
+            TAG="$REF_NAME"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Build and publish Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Tag pushes use their tag; manual runs use the input, or v<version>
-          # from src-tauri/tauri.conf.json when the input is left empty.
-          tagName: "${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v__VERSION__' }}"
-          releaseName: "GitSangam ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v__VERSION__' }}"
+          tagName: ${{ steps.release.outputs.tag }}
+          releaseName: "GitSangam ${{ steps.release.outputs.tag }}"
           releaseBody: |
             Pre-built GitSangam downloads.
 
-            - **Windows — portable (no admin):** download `gitsangam_windows_x64.exe` and run it directly. Nothing is installed.
+            - **Windows — portable zip (no admin):** download `GitSangam_<version>_windows_portable.zip`, extract it, and run `GitSangam.exe`. Use this if the browser blocks a direct `.exe` download.
+            - **Windows — portable exe (no admin):** download `gitsangam_windows_x64.exe` and run it directly. Nothing is installed.
             - **Windows — installer (no admin):** download the `-setup.exe` installer; it installs for the current user only. The `.msi` is a per-machine installer and may ask for Administrator permission.
             - **macOS (universal):** download the `.dmg`, open it, and drag GitSangam to Applications.
 
-            GitSangam needs Microsoft Edge WebView2 on Windows, which is built into Windows 10 and 11. These builds are unsigned: on macOS, right-click GitSangam and choose **Open** the first time, and on Windows SmartScreen may show a warning.
+            GitSangam needs Microsoft Edge WebView2 on Windows, which is built into Windows 10 and 11. These builds are unsigned: a zip avoids browser download blocking, but Windows may still show a SmartScreen warning when running the exe (choose More info → Run anyway), and Smart App Control may block unsigned apps. On macOS, right-click GitSangam and choose **Open** the first time.
           releaseDraft: false
           prerelease: false
           generateReleaseNotes: true
@@ -75,3 +93,27 @@ jobs:
           # downloaded and run without an installer or Administrator rights.
           uploadPlainBinary: ${{ matrix.platform == 'windows-latest' }}
           args: ${{ matrix.args }}
+
+      - name: Package portable Windows zip
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          $version = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $stage = 'portable-zip'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item 'src-tauri/target/release/gitsangam.exe' (Join-Path $stage 'GitSangam.exe')
+          @(
+            'GitSangam portable for Windows',
+            '',
+            '1. Extract this zip folder.',
+            '2. Run GitSangam.exe. No installer or Administrator permission is needed.',
+            '',
+            'These builds are unsigned. If Windows shows "Windows protected your PC", click More info, then Run anyway.',
+            'If Smart App Control is on and blocks the app, unsigned apps cannot run unless Smart App Control is turned off or the app is signed.'
+          ) | Set-Content (Join-Path $stage 'README.txt') -Encoding UTF8
+          $zip = "GitSangam_${version}_windows_portable.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+          gh release upload $env:RELEASE_TAG $zip --clobber
