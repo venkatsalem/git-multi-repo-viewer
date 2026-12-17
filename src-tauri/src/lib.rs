@@ -40,6 +40,7 @@ pub fn run() {
             shell_ops::allow_window_close,
             shell_ops::set_zoom,
             git_core::scan_workspace,
+            git_core::scan_repos,
             git_core::watch_workspace,
             git_core::get_repo_commits,
             git_core::get_commit_files,

@@ -139,6 +139,105 @@ function isSameView(a: ActiveViewerState | null, b: ActiveViewerState | null): b
   }
 }
 
+function changedFilesEqual(a: ChangedFile[], b: ChangedFile[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.repoId !== y.repoId ||
+      x.path !== y.path ||
+      x.oldPath !== y.oldPath ||
+      x.status !== y.status ||
+      x.indexStatus !== y.indexStatus ||
+      x.worktreeStatus !== y.worktreeStatus ||
+      x.staged !== y.staged ||
+      x.unstaged !== y.unstaged ||
+      x.untracked !== y.untracked
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function repoSummaryEqual(a: RepoSummary, b: RepoSummary): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.path === b.path &&
+    a.relativePath === b.relativePath &&
+    a.branch === b.branch &&
+    a.headSha === b.headSha &&
+    a.upstream === b.upstream &&
+    a.ahead === b.ahead &&
+    a.behind === b.behind &&
+    a.error === b.error &&
+    changedFilesEqual(a.changes, b.changes)
+  );
+}
+
+/** Keep the previous object for unchanged repos so memoized sidebars can skip work. */
+function mergeRepoSummaries(prev: RepoSummary[], next: RepoSummary[]): RepoSummary[] {
+  const byId = new Map(prev.map((r) => [r.id, r]));
+  let changed = prev.length !== next.length;
+  const merged = next.map((repo, index) => {
+    const old = byId.get(repo.id);
+    if (old && repoSummaryEqual(old, repo)) {
+      if (prev[index] !== old) changed = true;
+      return old;
+    }
+    changed = true;
+    return repo;
+  });
+  if (!changed) {
+    for (let i = 0; i < merged.length; i += 1) {
+      if (merged[i] !== prev[i]) return merged;
+    }
+    return prev;
+  }
+  return merged;
+}
+
+function mergeRepoUpdates(prev: RepoSummary[], updated: RepoSummary[]): RepoSummary[] {
+  if (updated.length === 0) return prev;
+  const byId = new Map(updated.map((r) => [r.id, r]));
+  let changed = false;
+  const next = prev.map((repo) => {
+    const fresh = byId.get(repo.id);
+    if (!fresh) return repo;
+    byId.delete(repo.id);
+    if (repoSummaryEqual(repo, fresh)) return repo;
+    changed = true;
+    return fresh;
+  });
+  if (byId.size > 0) {
+    changed = true;
+    next.push(...byId.values());
+  }
+  return changed ? next : prev;
+}
+
+function pruneCheckedKeys(
+  prev: Set<string>,
+  repoList: RepoSummary[]
+): Set<string> {
+  const valid = new Set<string>();
+  for (const repo of repoList) {
+    for (const change of repo.changes) {
+      valid.add(makeChangeKey(repo.id, change.path));
+    }
+  }
+  let changed = false;
+  const next = new Set<string>();
+  for (const key of prev) {
+    if (valid.has(key)) next.add(key);
+    else changed = true;
+  }
+  return changed ? next : prev;
+}
+
 export const App: React.FC = () => {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem('gmrv.themePreference');
@@ -286,6 +385,9 @@ export const App: React.FC = () => {
   const isScanningRef = useRef(false);
   const streamProgressRef = useRef(false);
   const lastScanFinishedAtRef = useRef(0);
+  const lastScanDurationRef = useRef(0);
+  const commitsByRepoRef = useRef<Map<string, CommitInfo[]>>(new Map());
+  const commitSignaturesRef = useRef<Map<string, string>>(new Map());
   const rootPathRef = useRef('');
   rootPathRef.current = rootPath;
 
@@ -359,7 +461,11 @@ export const App: React.FC = () => {
   const editorCtl = useRef<EditorController | null>(null);
   const [dirtyInfo, setDirtyInfo] = useState<DirtyInfo | null>(null);
   const promptOpenRef = useRef(false);
-  const rescanQueuedRef = useRef<{ root: string; alsoLoadCommits: boolean } | null>(null);
+  const rescanQueuedRef = useRef<{
+    root: string;
+    alsoLoadCommits: boolean;
+    rediscover: boolean;
+  } | null>(null);
   const [compareLeft, setCompareLeft] = useState<CompareSlot | null>(null);
   const [compareRight, setCompareRight] = useState<CompareSlot | null>(null);
 
@@ -392,34 +498,105 @@ export const App: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const loadCommitsForRepos = useCallback(async (repoList: RepoSummary[]) => {
-    if (repoList.length === 0) {
-      setCommits([]);
-      return;
-    }
-    setLoadingCommits(true);
-    try {
-      const perRepo = await Promise.all(
-        repoList.map((r) =>
-          window.gitViewer.getRepoCommits(
-            { id: r.id, name: r.name, path: r.path },
-            40
-          )
-        )
-      );
-      const merged = perRepo.flat().sort((a, b) => b.timestamp - a.timestamp);
-      setCommits(merged);
-    } finally {
-      setLoadingCommits(false);
-    }
-  }, []);
+  const loadCommitsForRepos = useCallback(
+    async (
+      repoList: RepoSummary[],
+      options?: { prune?: boolean; force?: boolean }
+    ) => {
+      const prune = options?.prune ?? true;
+      const force = options?.force ?? false;
+      const byRepo = commitsByRepoRef.current;
+      const signatures = commitSignaturesRef.current;
+
+      let mapChanged = false;
+      if (repoList.length === 0) {
+        byRepo.clear();
+        signatures.clear();
+        setCommits([]);
+        return;
+      }
+      if (prune) {
+        const presentIds = new Set(repoList.map((r) => r.id));
+        for (const id of [...byRepo.keys()]) {
+          if (!presentIds.has(id)) {
+            byRepo.delete(id);
+            signatures.delete(id);
+            mapChanged = true;
+          }
+        }
+      }
+
+      const toFetch: RepoSummary[] = [];
+      for (const repo of repoList) {
+        const signature = `${repo.branch}|${repo.upstream ?? ''}|${repo.headSha}|${repo.ahead}|${repo.behind}`;
+        if (
+          force ||
+          signatures.get(repo.id) !== signature ||
+          !byRepo.has(repo.id)
+        ) {
+          toFetch.push(repo);
+        }
+      }
+
+      if (toFetch.length === 0) {
+        if (mapChanged) {
+          const merged = Array.from(byRepo.values())
+            .flat()
+            .sort((a, b) => b.timestamp - a.timestamp);
+          setCommits(merged);
+        }
+        return;
+      }
+
+      setLoadingCommits(true);
+      try {
+        const fetched = await Promise.all(
+          toFetch.map(async (repo) => {
+            const list = await window.gitViewer.getRepoCommits(
+              {
+                id: repo.id,
+                name: repo.name,
+                path: repo.path,
+                ahead: repo.ahead
+              },
+              40
+            );
+            return {
+              id: repo.id,
+              signature: `${repo.branch}|${repo.upstream ?? ''}|${repo.headSha}|${repo.ahead}|${repo.behind}`,
+              list
+            };
+          })
+        );
+        for (const item of fetched) {
+          byRepo.set(item.id, item.list);
+          signatures.set(item.id, item.signature);
+        }
+        const merged = Array.from(byRepo.values())
+          .flat()
+          .sort((a, b) => b.timestamp - a.timestamp);
+        setCommits(merged);
+      } finally {
+        setLoadingCommits(false);
+      }
+    },
+    []
+  );
 
   const refreshWorkspaceRef = useRef<
-    (targetRoot?: string, alsoLoadCommits?: boolean) => Promise<void>
+    (
+      targetRoot?: string,
+      alsoLoadCommits?: boolean,
+      rediscover?: boolean
+    ) => Promise<void>
   >(async () => undefined);
 
   const refreshWorkspace = useCallback(
-    async (targetRoot?: string, alsoLoadCommits = true) => {
+    async (
+      targetRoot?: string,
+      alsoLoadCommits = true,
+      rediscover = false
+    ) => {
       const pathToScan = targetRoot ?? rootPath;
       if (!pathToScan) return;
       if (isScanningRef.current) {
@@ -429,32 +606,31 @@ export const App: React.FC = () => {
         rescanQueuedRef.current = {
           root: pathToScan,
           alsoLoadCommits:
-            alsoLoadCommits || Boolean(prev && pathsEqual(prev.root, pathToScan) && prev.alsoLoadCommits)
+            alsoLoadCommits ||
+            Boolean(
+              prev && pathsEqual(prev.root, pathToScan) && prev.alsoLoadCommits
+            ),
+          rediscover:
+            rediscover ||
+            Boolean(
+              prev && pathsEqual(prev.root, pathToScan) && prev.rediscover
+            )
         };
         return;
       }
       isScanningRef.current = true;
       setIsScanning(true);
+      const startedAt = Date.now();
       try {
-        const res = await window.gitViewer.scanWorkspace(pathToScan);
-        setRepos(res.repos);
-        // Prune checkedKeys that no longer exist
-        const validKeys = new Set<string>();
-        for (const r of res.repos) {
-          for (const c of r.changes) {
-            validKeys.add(makeChangeKey(r.id, c.path));
-          }
-        }
-        setCheckedKeys((prev) => {
-          const next = new Set<string>();
-          for (const k of prev) {
-            if (validKeys.has(k)) next.add(k);
-          }
-          return next;
+        const res = await window.gitViewer.scanWorkspace(pathToScan, {
+          rediscover,
+          streamProgress: streamProgressRef.current
         });
+        setRepos((prev) => mergeRepoSummaries(prev, res.repos));
+        setCheckedKeys((prev) => pruneCheckedKeys(prev, res.repos));
 
         if (alsoLoadCommits) {
-          await loadCommitsForRepos(res.repos);
+          await loadCommitsForRepos(res.repos, { prune: true });
         }
       } catch (err) {
         showToast(
@@ -465,12 +641,17 @@ export const App: React.FC = () => {
         isScanningRef.current = false;
         streamProgressRef.current = false;
         lastScanFinishedAtRef.current = Date.now();
+        lastScanDurationRef.current = Date.now() - startedAt;
         setIsScanning(false);
         const queued = rescanQueuedRef.current;
         rescanQueuedRef.current = null;
         if (queued && pathsEqual(queued.root, rootPathRef.current)) {
           setTimeout(() => {
-            void refreshWorkspaceRef.current(queued.root, queued.alsoLoadCommits);
+            void refreshWorkspaceRef.current(
+              queued.root,
+              queued.alsoLoadCommits,
+              queued.rediscover
+            );
           }, 0);
         }
         editorCtl.current?.checkDisk();
@@ -479,6 +660,35 @@ export const App: React.FC = () => {
     [rootPath, loadCommitsForRepos, showToast]
   );
   refreshWorkspaceRef.current = refreshWorkspace;
+
+  /** Refresh only the repos touched by a single-repo action. */
+  const refreshRepos = useCallback(
+    async (repoPaths: string[]) => {
+      const targetRoot = rootPathRef.current;
+      const unique = [...new Set(repoPaths)].filter(Boolean);
+      if (!targetRoot || unique.length === 0) return;
+      try {
+        const updated = await window.gitViewer.scanRepos(targetRoot, unique);
+        if (!pathsEqual(targetRoot, rootPathRef.current)) return;
+        const next = mergeRepoUpdates(reposRef.current, updated);
+        if (next !== reposRef.current) {
+          reposRef.current = next;
+          setRepos(next);
+          setCheckedKeys((prev) => pruneCheckedKeys(prev, next));
+        }
+        if (activeTab === 'commits' || baselineTimestamp !== null) {
+          void loadCommitsForRepos(updated, { prune: false });
+        }
+        lastScanFinishedAtRef.current = Date.now();
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Failed to refresh repositories'
+        );
+      }
+    },
+    [activeTab, baselineTimestamp, loadCommitsForRepos, showToast]
+  );
 
   /**
    * Save / Don't Save / Cancel when the open file has unsaved edits. Resolves
@@ -607,7 +817,8 @@ export const App: React.FC = () => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       await refreshWorkspace(
         clean,
-        activeTab === 'commits' || baselineTimestamp !== null
+        activeTab === 'commits' || baselineTimestamp !== null,
+        true
       );
     },
     [recordRecentRoot, refreshWorkspace, activeTab, baselineTimestamp, confirmDiscardIfDirty]
@@ -696,7 +907,7 @@ export const App: React.FC = () => {
       ) {
         return;
       }
-      setRepos(payload.repos);
+      setRepos((prev) => mergeRepoSummaries(prev, payload.repos));
     });
     const preloadTimer = setTimeout(() => {
       void import('./components/DiffPane');
@@ -725,26 +936,47 @@ export const App: React.FC = () => {
     void init();
   }, []);
 
-  // Periodic scan every 15 seconds + on window focus
+  // Periodic scan every 15 seconds + on window focus. Scans are skipped while
+  // the window is hidden and slow down automatically when a scan takes long.
   useEffect(() => {
     if (!rootPath) return;
     const shouldRefreshCommits =
       activeTab === 'commits' || baselineTimestamp !== null;
 
-    const timer = autoScanEnabled
-      ? setInterval(() => {
-          void refreshWorkspace(rootPath, shouldRefreshCommits);
-        }, AUTO_SCAN_INTERVAL_MS)
-      : null;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const onFocus = () => {
+    const schedule = () => {
+      if (cancelled || !autoScanEnabled) return;
+      const delay = Math.max(
+        AUTO_SCAN_INTERVAL_MS,
+        lastScanDurationRef.current * 6
+      );
+      timer = setTimeout(() => {
+        void (async () => {
+          if (cancelled) return;
+          if (!document.hidden) {
+            await refreshWorkspace(rootPath, shouldRefreshCommits);
+          }
+          schedule();
+        })();
+      }, delay);
+    };
+    if (autoScanEnabled) schedule();
+
+    const refreshIfStale = () => {
+      if (document.hidden) return;
       if (Date.now() - lastScanFinishedAtRef.current < 2500) return;
       void refreshWorkspace(rootPath, shouldRefreshCommits);
     };
-    window.addEventListener('focus', onFocus);
+
+    window.addEventListener('focus', refreshIfStale);
+    document.addEventListener('visibilitychange', refreshIfStale);
     return () => {
-      if (timer) clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('focus', refreshIfStale);
+      document.removeEventListener('visibilitychange', refreshIfStale);
     };
   }, [
     rootPath,
@@ -761,20 +993,37 @@ export const App: React.FC = () => {
     }
   }, [activeTab]);
 
-  // Sidebar resize drag handler
+  // Sidebar resize drag handler (throttled to one React update per frame)
   useEffect(() => {
+    let raf = 0;
+    let lastX: number | null = null;
+    const applyWidth = (clientX: number) => {
+      setSidebarWidth(Math.min(680, Math.max(260, clientX - 46)));
+    };
     const onMouseMove = (e: MouseEvent) => {
       if (!isResizingRef.current) return;
-      const nextWidth = Math.min(680, Math.max(260, e.clientX - 46));
-      setSidebarWidth(nextWidth);
+      lastX = e.clientX;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (lastX !== null) applyWidth(lastX);
+      });
     };
-    const onMouseUp = () => {
+    const onMouseUp = (e: MouseEvent) => {
+      if (!isResizingRef.current) return;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      if (lastX !== null) applyWidth(e.clientX);
+      lastX = null;
       isResizingRef.current = false;
       document.body.style.cursor = '';
     };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
@@ -1036,7 +1285,7 @@ export const App: React.FC = () => {
         options
       );
       showToast('success', `${repo.name}: ${res.summary}`);
-      await refreshWorkspace(rootPath, true);
+      await refreshRepos([repo.path]);
       return true;
     } catch (err) {
       showToast(
@@ -1070,7 +1319,7 @@ export const App: React.FC = () => {
       targetBranch,
       createIfMissing
     );
-    await refreshWorkspace(rootPath, true);
+    void refreshRepos(targetRepos.map((r) => r.path));
     return results;
   };
 
@@ -1085,7 +1334,7 @@ export const App: React.FC = () => {
         'success',
         `${repo.name}: deleted local branch "${branchName}"`
       );
-      await refreshWorkspace(rootPath, true);
+      await refreshRepos([repo.path]);
       return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1115,7 +1364,7 @@ export const App: React.FC = () => {
         `Cherry-pick failed: ${res.error || 'resolve conflicts in Changes tab'}`
       );
     }
-    await refreshWorkspace(rootPath, true);
+    await refreshRepos([repoPath]);
   };
 
   const handleGetFileFromRef = async (
@@ -1127,7 +1376,7 @@ export const App: React.FC = () => {
     try {
       await window.gitViewer.checkoutFileFromRef(repoPath, ref, filePath);
       showToast('success', `Applied ${filePath} from ${ref} to working tree`);
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repoPath]);
     } catch (err) {
       showToast(
         'error',
@@ -1149,7 +1398,7 @@ export const App: React.FC = () => {
         'success',
         `Applied ${filePaths.length} file(s) from ${ref} to working tree`
       );
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repoPath]);
     } catch (err) {
       showToast(
         'error',
@@ -1184,7 +1433,7 @@ export const App: React.FC = () => {
       const results = await window.gitViewer.fetchAllRepos(
         scopedRepos.map((r) => ({ id: r.id, name: r.name, path: r.path }))
       );
-      await refreshWorkspace(rootPath, true);
+      void refreshRepos(scopedRepos.map((r) => r.path));
       const updated = results.filter((r) => r.status === 'updated').length;
       const errors = results.filter((r) => r.status === 'error');
       if (errors.length > 0) {
@@ -1214,11 +1463,9 @@ export const App: React.FC = () => {
       targetRepos.map((r) => ({ id: r.id, name: r.name, path: r.path })),
       options
     );
-    // Let the modal show its results and close right away; the full rescan only
-    // feeds the repository list behind it. Commit history is only needed when
-    // the Commits tab or a baseline is visible.
-    const loadCommits = activeTab === 'commits' || baselineTimestamp !== null;
-    void refreshWorkspace(rootPath, loadCommits);
+    // Let the modal show its results and close right away; refresh only the
+    // repos that were synced, behind the dialog.
+    void refreshRepos(targetRepos.map((r) => r.path));
     return results;
   };
 
@@ -1316,18 +1563,37 @@ export const App: React.FC = () => {
   };
 
   const reportCommitResults = async (
-    results: { repoName: string; ok: boolean; sha?: string; branch?: string; error?: string }[],
+    results: {
+      repoPath?: string;
+      repoName: string;
+      ok: boolean;
+      sha?: string;
+      branch?: string;
+      error?: string;
+    }[],
     label: string
   ): Promise<boolean> => {
     const okCount = results.filter((r) => r.ok).length;
     const failed = results.filter((r) => !r.ok);
+    const touched = results
+      .map((r) => r.repoPath)
+      .filter((p): p is string => Boolean(p));
+
+    const refreshTouched = async () => {
+      if (touched.length > 0) {
+        await refreshRepos(touched);
+      } else {
+        await refreshWorkspace(rootPath, true);
+      }
+    };
+
     if (failed.length > 0) {
       showToast(
         'error',
         `${okCount > 0 ? `Committed ${okCount} repo(s). ` : ''}Failed in ${failed[0].repoName}: ${failed[0].error}`
       );
       if (okCount > 0) {
-        await refreshWorkspace(rootPath, true);
+        await refreshTouched();
       }
       return false;
     }
@@ -1337,7 +1603,7 @@ export const App: React.FC = () => {
         .map((r) => `${r.repoName}${r.branch ? ` (${r.branch})` : ''}@${r.sha}`)
         .join(', ')}`
     );
-    await refreshWorkspace(rootPath, true);
+    await refreshTouched();
     return true;
   };
 
@@ -1377,10 +1643,10 @@ export const App: React.FC = () => {
   const handleStageChecked = async () => {
     const grouped = getCheckedByRepo();
     if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
-    for (const g of grouped) {
-      await window.gitViewer.stageFiles(g.repo.path, g.paths);
-    }
-    await refreshWorkspace(rootPath, false);
+    await Promise.all(
+      grouped.map((g) => window.gitViewer.stageFiles(g.repo.path, g.paths))
+    );
+    await refreshRepos(grouped.map((g) => g.repo.path));
   };
 
   const switchOpenStagedViewerToWorking = (
@@ -1406,26 +1672,30 @@ export const App: React.FC = () => {
   const handleUnstageChecked = async () => {
     const grouped = getCheckedByRepo();
     if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
-    for (const g of grouped) {
-      await window.gitViewer.unstageFiles(g.repo.path, g.paths);
-      switchOpenStagedViewerToWorking(g.repo.path, g.paths);
-    }
-    await refreshWorkspace(rootPath, false);
+    await Promise.all(
+      grouped.map(async (g) => {
+        await window.gitViewer.unstageFiles(g.repo.path, g.paths);
+        switchOpenStagedViewerToWorking(g.repo.path, g.paths);
+      })
+    );
+    await refreshRepos(grouped.map((g) => g.repo.path));
   };
 
   const handleDiscardChecked = async () => {
     const grouped = getCheckedByRepo();
     if (!(await guardRepoMutation(grouped.map((g) => g.repo.path)))) return;
     try {
-      for (const g of grouped) {
-        await window.gitViewer.discardFiles(
-          g.repo.path,
-          g.trackedPaths,
-          g.untrackedPaths
-        );
-      }
+      await Promise.all(
+        grouped.map((g) =>
+          window.gitViewer.discardFiles(
+            g.repo.path,
+            g.trackedPaths,
+            g.untrackedPaths
+          )
+        )
+      );
       showToast('success', 'Discarded selected changes.');
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos(grouped.map((g) => g.repo.path));
     } catch (err) {
       showToast(
         'error',
@@ -1474,7 +1744,7 @@ export const App: React.FC = () => {
     try {
       await window.gitViewer.stageAll(repo.path);
       showToast('success', `Staged all changes in ${repo.name}`);
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -1489,7 +1759,7 @@ export const App: React.FC = () => {
       await window.gitViewer.unstageAll(repo.path);
       switchOpenStagedViewerToWorking(repo.path);
       showToast('success', `Unstaged all changes in ${repo.name}`);
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -1502,7 +1772,7 @@ export const App: React.FC = () => {
     if (paths.length === 0) return;
     if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.stageFiles(repo.path, paths);
-    await refreshWorkspace(rootPath, false);
+    await refreshRepos([repo.path]);
   };
 
   const handleUnstageManyFiles = async (repo: RepoSummary, paths: string[]) => {
@@ -1510,7 +1780,7 @@ export const App: React.FC = () => {
     if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.unstageFiles(repo.path, paths);
     switchOpenStagedViewerToWorking(repo.path, paths);
-    await refreshWorkspace(rootPath, false);
+    await refreshRepos([repo.path]);
   };
 
   const handleIgnorePattern = async (
@@ -1542,7 +1812,7 @@ export const App: React.FC = () => {
           ? `${res.pattern} is already in ${res.targetFile}`
           : `Added ${res.pattern} to ${res.targetFile}`
       );
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -1574,7 +1844,7 @@ export const App: React.FC = () => {
           ? `Marked ${paths.join(', ')} as --skip-worktree (local changes ignored)`
           : `Cleared --skip-worktree for ${paths.length} file(s)`
       );
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -1596,7 +1866,7 @@ export const App: React.FC = () => {
         'success',
         `Restored ${files.length} --skip-worktree file(s) in ${repo.name}`
       );
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -1614,7 +1884,7 @@ export const App: React.FC = () => {
       const res = await window.gitViewer.remoteAction(repo.path, action);
       if (res.ok) {
         showToast('success', `${repo.name}: git ${action} succeeded`);
-        await refreshWorkspace(rootPath, true);
+        await refreshRepos([repo.path]);
       } else {
         showToast('error', `${repo.name} git ${action} failed: ${res.error}`);
       }
@@ -1661,10 +1931,8 @@ export const App: React.FC = () => {
       }
 
       // Results (and any blocking error dialog) must not wait for the
-      // workspace rescan; that is what made the push dialog linger after the
-      // success toast. Refresh behind the dialog instead.
-      const loadCommits = activeTab === 'commits' || baselineTimestamp !== null;
-      void refreshWorkspace(rootPath, loadCommits);
+      // rescan; refresh only the pushed repos behind the dialog.
+      void refreshRepos(targets.map((t) => t.repoPath));
       return results;
     } catch (err) {
       const message =
@@ -1838,14 +2106,14 @@ export const App: React.FC = () => {
   const handleStageFile = async (repo: RepoSummary, file: ChangedFile) => {
     if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.stageFiles(repo.path, [file.path]);
-    await refreshWorkspace(rootPath, false);
+    await refreshRepos([repo.path]);
   };
 
   const handleUnstageFile = async (repo: RepoSummary, file: ChangedFile) => {
     if (!(await guardRepoMutation([repo.path]))) return;
     await window.gitViewer.unstageFiles(repo.path, [file.path]);
     switchOpenStagedViewerToWorking(repo.path, [file.path]);
-    await refreshWorkspace(rootPath, false);
+    await refreshRepos([repo.path]);
   };
 
   const handleDiscardFile = async (repo: RepoSummary, file: ChangedFile) => {
@@ -1870,7 +2138,7 @@ export const App: React.FC = () => {
           ? `Deleted untracked file: ${file.path}`
           : `Discarded changes: ${file.path}`
       );
-      await refreshWorkspace(rootPath, false);
+      await refreshRepos([repo.path]);
     } catch (err) {
       showToast(
         'error',
@@ -2180,7 +2448,7 @@ export const App: React.FC = () => {
 
           <button
             className="btn"
-            onClick={() => void refreshWorkspace(rootPath, true)}
+            onClick={() => void refreshWorkspace(rootPath, true, true)}
             disabled={isScanning || !rootPath}
             title="Rescan nested repositories and git status"
           >
@@ -2731,9 +2999,9 @@ export const App: React.FC = () => {
             }}
             controllerRef={editorCtl}
             onDirtyChange={setDirtyInfo}
-            onSaved={(_repoPath, filePath) => {
+            onSaved={(repoPath, filePath) => {
               showToast('success', `Saved ${filePath}`);
-              void refreshWorkspace(rootPathRef.current, false);
+              void refreshRepos([repoPath]);
             }}
             onNotify={showToast}
             onOpenCompareSetup={() =>

@@ -265,6 +265,9 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     () => repos.find((r) => r.id === selectedRepoId) ?? null,
     [repos, selectedRepoId]
   );
+  const selectedRepoPath = selectedRepo?.path ?? '';
+  const selectedRepoKey = selectedRepo?.id ?? '';
+  const selectedRepoName = selectedRepo?.name ?? '';
 
   useEffect(() => {
     setSelectedBranchRef('');
@@ -284,7 +287,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   }, [selectedRepo?.path]);
 
   useEffect(() => {
-    if (!selectedRepo || !selectedBranchRef) {
+    if (!selectedRepoPath || !selectedBranchRef) {
       setBranchCommits([]);
       return;
     }
@@ -293,9 +296,9 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     void window.gitViewer
       .getRepoCommits(
         {
-          id: selectedRepo.id,
-          name: selectedRepo.name,
-          path: selectedRepo.path
+          id: selectedRepoKey,
+          name: selectedRepoName,
+          path: selectedRepoPath
         },
         100,
         selectedBranchRef
@@ -309,7 +312,13 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedRepo, selectedBranchRef, branchRefreshTick]);
+  }, [
+    selectedRepoKey,
+    selectedRepoName,
+    selectedRepoPath,
+    selectedBranchRef,
+    branchRefreshTick
+  ]);
 
   useEffect(() => {
     if (!selectedCommit) {
@@ -334,9 +343,9 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   }, [selectedCommit]);
 
   const sourceCommits = useMemo(() => {
-    if (selectedRepo && selectedBranchRef) return branchCommits;
+    if (selectedRepoPath && selectedBranchRef) return branchCommits;
     return commits;
-  }, [selectedRepo, selectedBranchRef, branchCommits, commits]);
+  }, [selectedRepoPath, selectedBranchRef, branchCommits, commits]);
 
   const filteredCommits = useMemo(() => {
     const q = searchText.trim().toLowerCase();

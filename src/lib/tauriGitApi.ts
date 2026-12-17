@@ -195,7 +195,14 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     openRootInNewWindow: (rootPath) => invoke("open_root_in_new_window", { rootPath }),
     getInitialRoot: () =>
       invoke<{ rootPath: string; isExplicit: boolean }>("get_initial_root"),
-    scanWorkspace: (rootPath) => invoke<WorkspaceScanResult>("scan_workspace", { rootPath }),
+    scanWorkspace: (rootPath, options) =>
+      invoke<WorkspaceScanResult>("scan_workspace", {
+        rootPath,
+        rediscover: options?.rediscover,
+        streamProgress: options?.streamProgress,
+      }),
+    scanRepos: (rootPath, repoPaths) =>
+      invoke<RepoSummary[]>("scan_repos", { rootPath, repoPaths }),
     watchWorkspace: (rootPath) => invoke("watch_workspace", { rootPath }),
     getRepoCommits: (repo, limit, branchRef) =>
       invoke<CommitInfo[]>("get_repo_commits", { repo, limit, branchRef }),

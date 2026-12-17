@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -54,6 +54,13 @@ export function TreeOrListRenderer<T>({
   renderSuffix,
   renderActions
 }: TreeOrListRendererProps<T>): React.ReactElement {
+  const getPathRef = useRef(getPath);
+  getPathRef.current = getPath;
+  const tree = useMemo(
+    () => buildCompactTree(items, (item) => getPathRef.current(item), true),
+    [items]
+  );
+
   if (viewMode === 'list') {
     return (
       <div>
@@ -96,8 +103,6 @@ export function TreeOrListRenderer<T>({
       </div>
     );
   }
-
-  const tree = buildCompactTree(items, getPath, true);
 
   function renderNode(node: GenericTreeNode<T>, depth: number): React.ReactNode {
     const indent = 12 + depth * 14;

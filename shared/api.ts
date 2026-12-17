@@ -51,10 +51,14 @@ export interface GitViewerApi {
   pickFolder: () => Promise<string | null>;
   openRootInNewWindow: (rootPath: string) => Promise<void>;
   getInitialRoot: () => Promise<{ rootPath: string; isExplicit: boolean }>;
-  scanWorkspace: (rootPath: string) => Promise<WorkspaceScanResult>;
+  scanWorkspace: (
+    rootPath: string,
+    options?: { rediscover?: boolean; streamProgress?: boolean }
+  ) => Promise<WorkspaceScanResult>;
+  scanRepos: (rootPath: string, repoPaths: string[]) => Promise<RepoSummary[]>;
   watchWorkspace: (rootPath: string) => Promise<void>;
   getRepoCommits: (
-    repo: Pick<RepoSummary, "id" | "name" | "path">,
+    repo: Pick<RepoSummary, "id" | "name" | "path"> & { ahead?: number },
     limit?: number,
     branchRef?: string
   ) => Promise<CommitInfo[]>;

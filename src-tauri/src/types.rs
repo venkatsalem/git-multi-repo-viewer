@@ -58,6 +58,10 @@ pub struct RepoRefArg {
     pub path: String,
     #[serde(default)]
     pub branch: String,
+    /// Optional ahead count from the last scan; when it is 0 the unpushed
+    /// rev-list call can be skipped.
+    #[serde(default)]
+    pub ahead: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

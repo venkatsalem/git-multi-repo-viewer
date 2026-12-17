@@ -312,13 +312,15 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
             selectedRepoId === repo.id || expandedRepos.has(repo.id);
           const allFiles = filesByRepo[repo.id] ?? [];
           const q = filterText.trim().toLowerCase();
-          const filtered = q
-            ? allFiles.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 400)
-            : allFiles.slice(0, 1500);
+          const filtered = !isExpanded
+            ? []
+            : q
+              ? allFiles.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 400)
+              : allFiles.slice(0, 1500);
 
-          const statusLookup = new Map(
-            repo.changes.map((c) => [c.path, c.status])
-          );
+          const statusLookup = isExpanded
+            ? new Map(repo.changes.map((c) => [c.path, c.status]))
+            : null;
 
           const isDirtyOrAhead = repo.changes.length > 0 || repo.ahead > 0;
           const dropClass =
@@ -459,7 +461,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     setFileContextMenu({ x, y, repo, filePath: f.path });
                   }}
                   renderSuffix={(f) => {
-                    const st = statusLookup.get(f.path);
+                    const st = statusLookup?.get(f.path);
                     return st ? (
                       <span className={`status-badge status-${st}`}>{st}</span>
                     ) : null;

@@ -23,6 +23,10 @@ pub struct AppState {
     pub repo_paths: Mutex<HashSet<String>>,
     pub path_locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
     pub watcher_stop: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    /// Cached (workspace root, discovered repository paths). Workspace scans reuse
+    /// this instead of walking the directory tree every 15 seconds; a manual
+    /// refresh passes `rediscover = true` to pick up newly added repositories.
+    pub discovered_repos: Mutex<Option<(String, Vec<String>)>>,
 }
 
 fn path_key(p: &Path) -> String {
@@ -176,19 +180,31 @@ pub fn set_theme_source(_app: AppHandle, _source: String) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn windows_explorer_select_arg(path: &str) -> String {
+    // Explorer expects native backslashes and `/select,"<path>"` quoting;
+    // forwarding mixed separators or a quoted whole switch opens the wrong folder.
+    format!("/select,\"{}\"", path.replace('/', "\\"))
+}
+
 #[tauri::command]
 pub fn show_in_explorer(target_path: String, is_file: Option<bool>) -> Result<(), String> {
     if target_path.trim().is_empty() {
         return Ok(());
     }
-    let p = Path::new(&target_path);
+    #[cfg(target_os = "windows")]
+    let normalized = target_path.replace('/', "\\");
+    #[cfg(not(target_os = "windows"))]
+    let normalized = target_path.clone();
+
+    let p = Path::new(&normalized);
     let treat_as_file = is_file.unwrap_or(false) || (p.exists() && p.is_file());
 
     #[cfg(target_os = "windows")]
     {
         if treat_as_file && p.exists() {
             Command::new("explorer.exe")
-                .arg(format!("/select,{}", target_path))
+                .raw_arg(windows_explorer_select_arg(&normalized))
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
@@ -206,7 +222,7 @@ pub fn show_in_explorer(target_path: String, is_file: Option<bool>) -> Result<()
     {
         if treat_as_file && p.exists() {
             Command::new("open")
-                .args(["-R", &target_path])
+                .args(["-R", &normalized])
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
@@ -524,4 +540,17 @@ pub fn allow_window_close(app: AppHandle, state: State<AppState>) {
 pub fn set_zoom(window: tauri::WebviewWindow, factor: f64) -> Result<(), String> {
     let clamped = factor.clamp(0.5, 2.5);
     window.set_zoom(clamped).map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_select_arg_uses_backslashes_and_path_quotes() {
+        assert_eq!(
+            windows_explorer_select_arg(r"D:\Venkat\Apps\GitSangam/src/App.tsx"),
+            "/select,\"D:\\Venkat\\Apps\\GitSangam\\src\\App.tsx\""
+        );
+    }
 }

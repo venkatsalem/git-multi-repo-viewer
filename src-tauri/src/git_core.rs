@@ -93,123 +93,148 @@ fn map_status_code(c: char) -> String {
     .to_string()
 }
 
-fn parse_branch_header(header: &str) -> (String, Option<String>, u64, u64) {
-    let raw = header.strip_prefix("## ").unwrap_or(header);
-    if let Some(rest) = raw.strip_prefix("No commits yet on ") {
-        return (rest.trim().to_string(), None, 0, 0);
-    }
-    if raw.starts_with("HEAD (no branch)") {
-        return ("HEAD (detached)".to_string(), None, 0, 0);
-    }
-
-    let mut ahead = 0u64;
-    let mut behind = 0u64;
-    let mut main_part = raw;
-
-    if let Some(open_idx) = raw.rfind('[') {
-        if raw.trim_end().ends_with(']') {
-            let info = raw[open_idx + 1..raw.len().saturating_sub(1)].trim_end_matches(']');
-            main_part = raw[..open_idx].trim();
-            if let Some(pos) = info.find("ahead ") {
-                let num_str: String = info[pos + 6..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                ahead = num_str.parse().unwrap_or(0);
-            }
-            if let Some(pos) = info.find("behind ") {
-                let num_str: String = info[pos + 7..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect();
-                behind = num_str.parse().unwrap_or(0);
-            }
-        }
-    }
-
-    if let Some((b, u)) = main_part.split_once("...") {
-        return (
-            b.trim().to_string(),
-            Some(u.trim().to_string()),
-            ahead,
-            behind,
-        );
-    }
-
-    let branch = if main_part.trim().is_empty() {
-        "HEAD".to_string()
+fn make_changed_file(
+    repo_id: &str,
+    path: &str,
+    old_path: Option<String>,
+    index_ch: char,
+    work_ch: char,
+    untracked: bool,
+) -> ChangedFile {
+    // Porcelain v2 uses '.' for an unmodified side; normalize it to the same
+    // blank value porcelain v1 used so the rest of the status logic is shared.
+    let index_ch = if index_ch == '.' { ' ' } else { index_ch };
+    let work_ch = if work_ch == '.' { ' ' } else { work_ch };
+    let staged = !untracked && index_ch != ' ';
+    let unstaged = !untracked && work_ch != ' ';
+    let primary = if untracked {
+        '?'
+    } else if work_ch != ' ' && index_ch == ' ' {
+        work_ch
+    } else if index_ch != ' ' {
+        index_ch
     } else {
-        main_part.trim().to_string()
+        work_ch
     };
-    (branch, None, ahead, behind)
+    ChangedFile {
+        repo_id: repo_id.to_string(),
+        path: to_posix_path(path),
+        old_path,
+        status: map_status_code(primary),
+        index_status: index_ch.to_string(),
+        worktree_status: work_ch.to_string(),
+        staged,
+        unstaged,
+        untracked,
+    }
 }
 
-fn parse_porcelain_z(repo_id: &str, raw: &str) -> (String, Option<String>, u64, u64, Vec<ChangedFile>) {
+/// Parses `git status --porcelain=v2 --branch -z`. Porcelain v2 puts the HEAD
+/// OID, branch, upstream and ahead/behind counts in the same process output,
+/// which lets us avoid a second `git rev-parse HEAD` spawn per repository.
+fn parse_porcelain_v2_z(
+    repo_id: &str,
+    raw: &str,
+) -> (String, Option<String>, u64, u64, String, Vec<ChangedFile>) {
     let tokens: Vec<&str> = raw.split('\0').collect();
-    let mut branch_info = ("HEAD".to_string(), None, 0u64, 0u64);
+    let mut branch = "HEAD".to_string();
+    let mut upstream = None;
+    let mut ahead = 0u64;
+    let mut behind = 0u64;
+    let mut head_sha = String::new();
     let mut changes = Vec::new();
     let mut i = 0;
-
-    if let Some(first) = tokens.first() {
-        if first.starts_with("## ") {
-            branch_info = parse_branch_header(first);
-            i = 1;
-        }
-    }
 
     while i < tokens.len() {
         let entry = tokens[i];
         i += 1;
-        if entry.len() < 4 {
+        if entry.is_empty() {
             continue;
         }
-        let mut chars = entry.chars();
-        let index_ch = chars.next().unwrap_or(' ');
-        let work_ch = chars.next().unwrap_or(' ');
-        let file_path = to_posix_path(&entry[3..]);
 
-        let mut old_path = None;
-        if matches!(index_ch, 'R' | 'C') || matches!(work_ch, 'R' | 'C') {
-            if i < tokens.len() && !tokens[i].is_empty() {
-                old_path = Some(to_posix_path(tokens[i]));
-                i += 1;
+        if let Some(rest) = entry.strip_prefix("# branch.oid ") {
+            let oid = rest.trim();
+            if oid != "(initial)" {
+                head_sha = oid.to_string();
             }
+        } else if let Some(rest) = entry.strip_prefix("# branch.head ") {
+            let head = rest.trim();
+            branch = if head == "(detached)" {
+                "HEAD (detached)".to_string()
+            } else {
+                head.to_string()
+            };
+        } else if let Some(rest) = entry.strip_prefix("# branch.upstream ") {
+            let up = rest.trim();
+            if !up.is_empty() {
+                upstream = Some(up.to_string());
+            }
+        } else if let Some(rest) = entry.strip_prefix("# branch.ab ") {
+            for part in rest.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    behind = n.parse().unwrap_or(0);
+                }
+            }
+        } else if entry.starts_with("# ") {
+            continue;
+        } else if let Some(path) = entry.strip_prefix("? ") {
+            changes.push(make_changed_file(repo_id, path, None, '?', '?', true));
+        } else if entry.starts_with("! ") {
+            continue;
+        } else if entry.starts_with("1 ") {
+            // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+            let parts: Vec<&str> = entry.splitn(9, ' ').collect();
+            if parts.len() < 9 {
+                continue;
+            }
+            let xy = parts[1];
+            let index_ch = xy.chars().next().unwrap_or(' ');
+            let work_ch = xy.chars().nth(1).unwrap_or(' ');
+            changes.push(make_changed_file(
+                repo_id, parts[8], None, index_ch, work_ch, false,
+            ));
+        } else if entry.starts_with("2 ") {
+            // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
+            let parts: Vec<&str> = entry.splitn(10, ' ').collect();
+            if parts.len() < 10 {
+                continue;
+            }
+            let xy = parts[1];
+            let index_ch = xy.chars().next().unwrap_or(' ');
+            let work_ch = xy.chars().nth(1).unwrap_or(' ');
+            let old_path = if i < tokens.len() {
+                let orig = tokens[i];
+                i += 1;
+                if orig.is_empty() {
+                    None
+                } else {
+                    Some(to_posix_path(orig))
+                }
+            } else {
+                None
+            };
+            changes.push(make_changed_file(
+                repo_id, parts[9], old_path, index_ch, work_ch, false,
+            ));
+        } else if entry.starts_with("u ") {
+            // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            let parts: Vec<&str> = entry.splitn(11, ' ').collect();
+            if parts.len() < 11 {
+                continue;
+            }
+            let xy = parts[1];
+            let index_ch = xy.chars().next().unwrap_or(' ');
+            let work_ch = xy.chars().nth(1).unwrap_or(' ');
+            changes.push(make_changed_file(
+                repo_id, parts[10], None, index_ch, work_ch, false,
+            ));
         }
-
-        let untracked = index_ch == '?' && work_ch == '?';
-        let staged = !untracked && index_ch != ' ';
-        let unstaged = !untracked && work_ch != ' ';
-        let primary = if untracked {
-            '?'
-        } else if work_ch != ' ' && index_ch == ' ' {
-            work_ch
-        } else if index_ch != ' ' {
-            index_ch
-        } else {
-            work_ch
-        };
-
-        changes.push(ChangedFile {
-            repo_id: repo_id.to_string(),
-            path: file_path,
-            old_path,
-            status: map_status_code(primary),
-            index_status: index_ch.to_string(),
-            worktree_status: work_ch.to_string(),
-            staged,
-            unstaged,
-            untracked,
-        });
     }
 
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    (
-        branch_info.0,
-        branch_info.1,
-        branch_info.2,
-        branch_info.3,
-        changes,
-    )
+    (branch, upstream, ahead, behind, head_sha, changes)
 }
 
 fn get_repo_summary(root_path: &str, repo_path: &str) -> RepoSummary {
@@ -235,13 +260,20 @@ fn get_repo_summary(root_path: &str, repo_path: &str) -> RepoSummary {
     };
     let id = to_posix_path(repo_path);
 
-    match run_git(repo_path, &["status", "--porcelain=v1", "-b", "-uall", "-z"]) {
+    match run_git(
+        repo_path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-uall",
+            "-z",
+        ],
+    ) {
         Ok(status_raw) => {
-            let head_sha = run_git(repo_path, &["rev-parse", "HEAD"])
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            let (branch, upstream, ahead, behind, changes) = parse_porcelain_z(&id, &status_raw);
+            let (branch, upstream, ahead, behind, head_sha, changes) =
+                parse_porcelain_v2_z(&id, &status_raw);
             RepoSummary {
                 id,
                 name: to_posix_path(&name),
@@ -280,38 +312,77 @@ fn sort_repos(repos: &mut [RepoSummary]) {
     });
 }
 
-#[tauri::command]
-pub fn scan_workspace(
-    app: AppHandle,
-    state: State<AppState>,
-    root_path: String,
-) -> Result<WorkspaceScanResult, String> {
-    save_last_workspace_root(&app, &root_path);
-    let repo_paths = discover_git_repos(&root_path, 5);
-    let total = repo_paths.len();
+fn git_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap_or_else(|_| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(4)
+                    .build()
+                    .expect("could not create git worker pool")
+            })
+    })
+}
 
+/// Runs blocking git work off Tauri's IPC/event-loop thread so the UI stays
+/// responsive and separate commands can execute concurrently.
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("Background task failed: {e}"))
+}
+
+fn scan_repo_paths(
+    root_path: &str,
+    repo_paths: &[String],
+    stream_progress: bool,
+    app: Option<AppHandle>,
+) -> Vec<RepoSummary> {
+    if !stream_progress || app.is_none() {
+        let mut repos = git_pool().install(|| {
+            repo_paths
+                .par_iter()
+                .map(|rp| get_repo_summary(root_path, rp))
+                .collect::<Vec<_>>()
+        });
+        sort_repos(&mut repos);
+        return repos;
+    }
+
+    let app = app.unwrap();
+    let total = repo_paths.len();
     let completed = std::sync::Mutex::new(Vec::<RepoSummary>::with_capacity(total));
     let last_emit = std::sync::Mutex::new(Instant::now() - Duration::from_millis(200));
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(8)
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    pool.install(|| {
+    git_pool().install(|| {
         repo_paths.par_iter().for_each(|rp| {
-            let summary = get_repo_summary(&root_path, rp);
+            let summary = get_repo_summary(root_path, rp);
             let mut list = completed.lock().unwrap();
             list.push(summary);
-            let mut last = last_emit.lock().unwrap();
-            if last.elapsed() >= Duration::from_millis(80) {
-                *last = Instant::now();
+            let should_emit = {
+                let mut last = last_emit.lock().unwrap();
+                if last.elapsed() >= Duration::from_millis(100) {
+                    *last = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_emit {
                 let mut snap = list.clone();
+                drop(list);
                 sort_repos(&mut snap);
                 let _ = app.emit(
                     "workspace-scan-progress",
                     ScanProgressPayload {
-                        root_path: root_path.clone(),
+                        root_path: root_path.to_string(),
                         repos: snap,
                         total_count: total,
                     },
@@ -322,6 +393,55 @@ pub fn scan_workspace(
 
     let mut repos = completed.into_inner().unwrap();
     sort_repos(&mut repos);
+    repos
+}
+
+#[tauri::command]
+pub async fn scan_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root_path: String,
+    rediscover: Option<bool>,
+    stream_progress: Option<bool>,
+) -> Result<WorkspaceScanResult, String> {
+    save_last_workspace_root(&app, &root_path);
+
+    // Reuse the repository list unless this is a manual refresh or the root
+    // changed. Missing folders are pruned here; newly added repositories show
+    // up on the next manual refresh.
+    let cached = if rediscover.unwrap_or(false) {
+        None
+    } else {
+        state.discovered_repos.lock().ok().and_then(|guard| {
+            guard.as_ref().and_then(|(root, paths)| {
+                if root == &root_path {
+                    Some(
+                        paths
+                            .iter()
+                            .filter(|p| Path::new(p.as_str()).is_dir())
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    None
+                }
+            })
+        })
+    };
+
+    let app_for_scan = app.clone();
+    let root_for_scan = root_path.clone();
+    let stream = stream_progress.unwrap_or(false);
+    let (repos, repo_paths) = run_blocking(move || {
+        let repo_paths = cached.unwrap_or_else(|| discover_git_repos(&root_for_scan, 5));
+        let repos = scan_repo_paths(&root_for_scan, &repo_paths, stream, Some(app_for_scan));
+        (repos, repo_paths)
+    })
+    .await?;
+
+    if let Ok(mut cache) = state.discovered_repos.lock() {
+        *cache = Some((root_path.clone(), repo_paths));
+    }
 
     if let Ok(mut set) = state.repo_paths.lock() {
         set.clear();
@@ -341,6 +461,24 @@ pub fn scan_workspace(
         repos,
         scanned_at: now_ms(),
     })
+}
+
+#[tauri::command]
+pub async fn scan_repos(
+    root_path: String,
+    repo_paths: Vec<String>,
+) -> Result<Vec<RepoSummary>, String> {
+    run_blocking(move || {
+        let mut repos = git_pool().install(|| {
+            repo_paths
+                .par_iter()
+                .map(|rp| get_repo_summary(&root_path, rp))
+                .collect::<Vec<_>>()
+        });
+        sort_repos(&mut repos);
+        repos
+    })
+    .await
 }
 
 #[tauri::command]
@@ -407,7 +545,19 @@ pub fn watch_workspace(
 }
 
 #[tauri::command]
-pub fn get_repo_commits(
+pub async fn get_repo_commits(
+    repo: RepoRefArg,
+    limit: Option<usize>,
+    branch_ref: Option<String>,
+) -> Vec<CommitInfo> {
+    run_blocking(move || {
+        git_pool().install(|| get_repo_commits_sync(repo, limit, branch_ref))
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn get_repo_commits_sync(
     repo: RepoRefArg,
     limit: Option<usize>,
     branch_ref: Option<String>,
@@ -439,12 +589,21 @@ pub fn get_repo_commits(
         return Vec::new();
     };
 
-    let unpushed_set: HashSet<String> = run_git(&repo.path, &["rev-list", "@{u}..HEAD"])
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let showing_default_branch = branch_ref
+        .as_deref()
+        .map(|b| b.trim().is_empty())
+        .unwrap_or(true);
+    let unpushed_set: HashSet<String> =
+        if showing_default_branch && repo.ahead == Some(0) {
+            HashSet::new()
+        } else {
+            run_git(&repo.path, &["rev-list", "@{u}..HEAD"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
 
     let mut commits = Vec::new();
     for record in log_out.split('\x1e') {
@@ -537,7 +696,17 @@ fn parse_numstat_map(numstat_raw: &str) -> HashMap<String, (Option<i64>, Option<
 }
 
 #[tauri::command]
-pub fn get_commit_files(repo_path: String, sha: String) -> Result<Vec<CommitFileChange>, String> {
+pub async fn get_commit_files(
+    repo_path: String,
+    sha: String,
+) -> Result<Vec<CommitFileChange>, String> {
+    run_blocking(move || get_commit_files_sync(repo_path, sha)).await?
+}
+
+fn get_commit_files_sync(
+    repo_path: String,
+    sha: String,
+) -> Result<Vec<CommitFileChange>, String> {
     let clean_sha = assert_safe_ref(&sha, "commit")?;
     let name_status = run_git(
         &repo_path,
@@ -592,7 +761,11 @@ pub fn get_commit_files(repo_path: String, sha: String) -> Result<Vec<CommitFile
 }
 
 #[tauri::command]
-pub fn list_repo_files(repo_path: String) -> Vec<FileEntry> {
+pub async fn list_repo_files(repo_path: String) -> Result<Vec<FileEntry>, String> {
+    run_blocking(move || list_repo_files_sync(repo_path)).await
+}
+
+fn list_repo_files_sync(repo_path: String) -> Vec<FileEntry> {
     let Ok(out) = run_git(&repo_path, &["ls-files", "-co", "--exclude-standard", "-z"]) else {
         return Vec::new();
     };
@@ -617,7 +790,11 @@ pub fn list_repo_files(repo_path: String) -> Vec<FileEntry> {
 }
 
 #[tauri::command]
-pub fn get_repo_refs(repo_path: String) -> RepoRefs {
+pub async fn get_repo_refs(repo_path: String) -> Result<RepoRefs, String> {
+    run_blocking(move || get_repo_refs_sync(repo_path)).await
+}
+
+fn get_repo_refs_sync(repo_path: String) -> RepoRefs {
     let branches = run_git(
         &repo_path,
         &[
@@ -885,7 +1062,14 @@ fn read_compare_source(source: &CompareSource) -> SourceReadResult {
 }
 
 #[tauri::command]
-pub fn get_diff(left: CompareSource, right: CompareSource) -> DiffContentResult {
+pub async fn get_diff(
+    left: CompareSource,
+    right: CompareSource,
+) -> Result<DiffContentResult, String> {
+    run_blocking(move || get_diff_sync(left, right)).await
+}
+
+fn get_diff_sync(left: CompareSource, right: CompareSource) -> DiffContentResult {
     let l = read_compare_source(&left);
     let r = read_compare_source(&right);
     let ref_path = if !r.file_path.is_empty() {
@@ -923,7 +1107,16 @@ pub fn get_diff(left: CompareSource, right: CompareSource) -> DiffContentResult 
 /// Returns unified patch text (`git diff`) for the given repo paths.
 /// Untracked files are emitted as new-file diffs via `git diff --no-index`.
 #[tauri::command]
-pub fn get_diff_text(
+pub async fn get_diff_text(
+    repo_path: String,
+    paths: Vec<String>,
+    untracked_paths: Vec<String>,
+    mode: Option<DiffTextMode>,
+) -> Result<String, String> {
+    run_blocking(move || get_diff_text_sync(repo_path, paths, untracked_paths, mode)).await?
+}
+
+fn get_diff_text_sync(
     repo_path: String,
     paths: Vec<String>,
     untracked_paths: Vec<String>,
@@ -987,7 +1180,14 @@ pub fn get_diff_text(
 }
 
 #[tauri::command]
-pub fn read_file(repo_path: String, file_path: String) -> FileContentResult {
+pub async fn read_file(
+    repo_path: String,
+    file_path: String,
+) -> Result<FileContentResult, String> {
+    run_blocking(move || read_file_sync(repo_path, file_path)).await
+}
+
+fn read_file_sync(repo_path: String, file_path: String) -> FileContentResult {
     let res = read_working_source(&repo_path, &file_path);
     FileContentResult {
         content: res.content,
@@ -1071,7 +1271,15 @@ fn run_switch_or_checkout(
 }
 
 #[tauri::command]
-pub fn checkout_branch(
+pub async fn checkout_branch(
+    repo_path: String,
+    target_branch: String,
+    options: Option<CheckoutBranchOptions>,
+) -> Result<CheckoutBranchResult, String> {
+    run_blocking(move || checkout_branch_sync(repo_path, target_branch, options)).await?
+}
+
+fn checkout_branch_sync(
     repo_path: String,
     target_branch: String,
     options: Option<CheckoutBranchOptions>,
@@ -1124,7 +1332,15 @@ pub fn checkout_branch(
 }
 
 #[tauri::command]
-pub fn commit_across_repos(
+pub async fn commit_across_repos(
+    targets: Vec<CommitActionTarget>,
+    message: String,
+    new_branch_name: Option<String>,
+) -> Result<Vec<CommitResultItem>, String> {
+    run_blocking(move || commit_across_repos_sync(targets, message, new_branch_name)).await?
+}
+
+fn commit_across_repos_sync(
     targets: Vec<CommitActionTarget>,
     message: String,
     new_branch_name: Option<String>,
@@ -1147,7 +1363,7 @@ pub fn commit_across_repos(
     for target in active {
         let step: Result<(String, String), String> = (|| {
             if let Some(ref b) = clean_branch {
-                checkout_branch(
+                checkout_branch_sync(
                     target.repo_path.clone(),
                     b.clone(),
                     Some(CheckoutBranchOptions {
@@ -1204,7 +1420,15 @@ pub fn commit_across_repos(
 }
 
 #[tauri::command]
-pub fn commit_staged_across_repos(
+pub async fn commit_staged_across_repos(
+    targets: Vec<StagedCommitTarget>,
+    message: String,
+    new_branch_name: Option<String>,
+) -> Result<Vec<CommitResultItem>, String> {
+    run_blocking(move || commit_staged_across_repos_sync(targets, message, new_branch_name)).await?
+}
+
+fn commit_staged_across_repos_sync(
     targets: Vec<StagedCommitTarget>,
     message: String,
     new_branch_name: Option<String>,
@@ -1223,7 +1447,7 @@ pub fn commit_staged_across_repos(
     for target in targets {
         let step: Result<(String, String), String> = (|| {
             if let Some(ref b) = clean_branch {
-                checkout_branch(
+                checkout_branch_sync(
                     target.repo_path.clone(),
                     b.clone(),
                     Some(CheckoutBranchOptions {
@@ -1377,7 +1601,14 @@ pub fn get_skip_worktree_files(repo_path: String) -> Result<Vec<String>, String>
 }
 
 #[tauri::command]
-pub fn remote_action(repo_path: String, action: String) -> GitRemoteActionResult {
+pub async fn remote_action(
+    repo_path: String,
+    action: String,
+) -> Result<GitRemoteActionResult, String> {
+    run_blocking(move || remote_action_sync(repo_path, action)).await
+}
+
+fn remote_action_sync(repo_path: String, action: String) -> GitRemoteActionResult {
     let args: Vec<&str> = match action.as_str() {
         "fetch" => vec!["fetch", "--prune"],
         "pull" => vec!["pull", "--no-edit"],
@@ -1456,13 +1687,12 @@ fn resolve_upstream_for_push(repo_path: &str) -> Result<(String, String, String)
 }
 
 #[tauri::command]
-pub fn push_commits(targets: Vec<PushTarget>) -> Result<Vec<PushResultItem>, String> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .map_err(|e| e.to_string())?;
+pub async fn push_commits(targets: Vec<PushTarget>) -> Result<Vec<PushResultItem>, String> {
+    run_blocking(move || push_commits_sync(targets)).await?
+}
 
-    let results = pool.install(|| {
+fn push_commits_sync(targets: Vec<PushTarget>) -> Result<Vec<PushResultItem>, String> {
+    let results = git_pool().install(|| {
         targets
             .par_iter()
             .map(|target| {
@@ -1605,13 +1835,14 @@ fn preview_one_push(target: &PushTarget) -> Result<PushPreviewItem, String> {
 }
 
 #[tauri::command]
-pub fn get_push_preview(targets: Vec<PushTarget>) -> Result<Vec<PushPreviewItem>, String> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .map_err(|e| e.to_string())?;
+pub async fn get_push_preview(
+    targets: Vec<PushTarget>,
+) -> Result<Vec<PushPreviewItem>, String> {
+    run_blocking(move || get_push_preview_sync(targets)).await?
+}
 
-    Ok(pool.install(|| {
+fn get_push_preview_sync(targets: Vec<PushTarget>) -> Result<Vec<PushPreviewItem>, String> {
+    Ok(git_pool().install(|| {
         targets
             .par_iter()
             .map(|target| match preview_one_push(target) {
@@ -1633,13 +1864,16 @@ pub fn get_push_preview(targets: Vec<PushTarget>) -> Result<Vec<PushPreviewItem>
 }
 
 #[tauri::command]
-pub fn fetch_all_repos(repos: Vec<RepoBatchTarget>) -> Result<Vec<RepoBatchResultItem>, String> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(6)
-        .build()
-        .map_err(|e| e.to_string())?;
+pub async fn fetch_all_repos(
+    repos: Vec<RepoBatchTarget>,
+) -> Result<Vec<RepoBatchResultItem>, String> {
+    run_blocking(move || fetch_all_repos_sync(repos)).await?
+}
 
-    let results = pool.install(|| {
+fn fetch_all_repos_sync(
+    repos: Vec<RepoBatchTarget>,
+) -> Result<Vec<RepoBatchResultItem>, String> {
+    let results = git_pool().install(|| {
         repos
             .par_iter()
             .map(|repo| {
@@ -1699,16 +1933,18 @@ pub fn fetch_all_repos(repos: Vec<RepoBatchTarget>) -> Result<Vec<RepoBatchResul
 }
 
 #[tauri::command]
-pub fn sync_repositories(
+pub async fn sync_repositories(
     repos: Vec<RepoBatchTarget>,
     options: SyncRepoOptions,
 ) -> Result<Vec<RepoBatchResultItem>, String> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(6)
-        .build()
-        .map_err(|e| e.to_string())?;
+    run_blocking(move || sync_repositories_sync(repos, options)).await?
+}
 
-    let results = pool.install(|| {
+fn sync_repositories_sync(
+    repos: Vec<RepoBatchTarget>,
+    options: SyncRepoOptions,
+) -> Result<Vec<RepoBatchResultItem>, String> {
+    let results = git_pool().install(|| {
         repos
             .par_iter()
             .map(|repo| {
@@ -1822,7 +2058,11 @@ fn format_track_label(track_raw: &str) -> String {
 }
 
 #[tauri::command]
-pub fn get_repo_branches(repo_path: String) -> BranchListResult {
+pub async fn get_repo_branches(repo_path: String) -> Result<BranchListResult, String> {
+    run_blocking(move || get_repo_branches_sync(repo_path)).await
+}
+
+fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
     let current = run_git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_default()
         .trim()
@@ -1918,7 +2158,18 @@ pub fn get_repo_branches(repo_path: String) -> BranchListResult {
 }
 
 #[tauri::command]
-pub fn checkout_branch_across_repos(
+pub async fn checkout_branch_across_repos(
+    repos: Vec<RepoBatchTarget>,
+    target_branch: String,
+    create_if_missing: bool,
+) -> Result<Vec<RepoBatchResultItem>, String> {
+    run_blocking(move || {
+        checkout_branch_across_repos_sync(repos, target_branch, create_if_missing)
+    })
+    .await?
+}
+
+fn checkout_branch_across_repos_sync(
     repos: Vec<RepoBatchTarget>,
     target_branch: String,
     create_if_missing: bool,
@@ -1929,12 +2180,7 @@ pub fn checkout_branch_across_repos(
     }
     assert_safe_ref(&clean, "branch name")?;
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(6)
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let results = pool.install(|| {
+    let results = git_pool().install(|| {
         repos
             .par_iter()
             .map(|repo| {
@@ -2145,7 +2391,16 @@ pub fn checkout_files_from_ref(
 }
 
 #[tauri::command]
-pub fn compare_branches(
+pub async fn compare_branches(
+    repo: RepoRefArg,
+    target_branch: String,
+    mode: Option<String>,
+    base_branch: Option<String>,
+) -> Result<BranchCompareResult, String> {
+    run_blocking(move || compare_branches_sync(repo, target_branch, mode, base_branch)).await?
+}
+
+fn compare_branches_sync(
     repo: RepoRefArg,
     target_branch: String,
     mode: Option<String>,
@@ -2167,7 +2422,7 @@ pub fn compare_branches(
     };
 
     let commit_range = format!("{}..{}", base_ref, clean_target);
-    let commits_on_target = get_repo_commits(repo.clone(), Some(80), Some(commit_range));
+    let commits_on_target = get_repo_commits_sync(repo.clone(), Some(80), Some(commit_range));
 
     let mode_str = mode.as_deref().unwrap_or("direct");
     let mut direct_changed: Option<HashSet<String>> = None;
@@ -2418,7 +2673,11 @@ const HIGHLIGHT_KEYS: &[&str] = &[
 ];
 
 #[tauri::command]
-pub fn get_repo_details(repo_path: String) -> Result<RepoDetails, String> {
+pub async fn get_repo_details(repo_path: String) -> Result<RepoDetails, String> {
+    run_blocking(move || get_repo_details_sync(repo_path)).await?
+}
+
+fn get_repo_details_sync(repo_path: String) -> Result<RepoDetails, String> {
     if repo_path.is_empty() {
         return Err("Invalid repository path".to_string());
     }
@@ -2705,4 +2964,62 @@ pub fn get_repo_details(repo_path: String) -> Result<RepoDetails, String> {
         highlights,
         all_config,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_v2_branch_and_entries() {
+        let raw = concat!(
+            "# branch.oid abc123\0",
+            "# branch.head main\0",
+            "# branch.upstream origin/main\0",
+            "# branch.ab +2 -1\0",
+            "1 .M N... 100644 100644 100644 aaa bbb src/main.rs\0",
+            "2 R. N... 100644 100644 100644 aaa bbb R100 new name.txt\0old name.txt\0",
+            "? untracked file.txt\0"
+        );
+        let (branch, upstream, ahead, behind, head, changes) =
+            parse_porcelain_v2_z("repo", raw);
+        assert_eq!(branch, "main");
+        assert_eq!(upstream.as_deref(), Some("origin/main"));
+        assert_eq!(ahead, 2);
+        assert_eq!(behind, 1);
+        assert_eq!(head, "abc123");
+        assert_eq!(changes.len(), 3);
+
+        assert_eq!(changes[0].path, "new name.txt");
+        assert_eq!(changes[0].old_path.as_deref(), Some("old name.txt"));
+        assert_eq!(changes[0].status, "R");
+        assert!(changes[0].staged);
+        assert!(!changes[0].unstaged);
+
+        assert_eq!(changes[1].path, "src/main.rs");
+        assert_eq!(changes[1].status, "M");
+        assert!(changes[1].unstaged);
+
+        assert_eq!(changes[2].path, "untracked file.txt");
+        assert!(changes[2].untracked);
+        assert_eq!(changes[2].status, "?");
+    }
+
+    #[test]
+    fn parses_porcelain_v2_unborn_and_detached() {
+        let unborn = "# branch.oid (initial)\0# branch.head main\0";
+        let (branch, upstream, ahead, behind, head, changes) =
+            parse_porcelain_v2_z("repo", unborn);
+        assert_eq!(branch, "main");
+        assert!(upstream.is_none());
+        assert_eq!(ahead, 0);
+        assert_eq!(behind, 0);
+        assert!(head.is_empty());
+        assert!(changes.is_empty());
+
+        let detached = "# branch.oid deadbeef\0# branch.head (detached)\0";
+        let (branch, _, _, _, head, _) = parse_porcelain_v2_z("repo", detached);
+        assert_eq!(branch, "HEAD (detached)");
+        assert_eq!(head, "deadbeef");
+    }
 }
