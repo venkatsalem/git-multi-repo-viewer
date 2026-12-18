@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ContextMenu } from './ContextMenu';
 import {
   Check,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
+  Eye,
   FolderTree,
   GitCompare,
   List,
@@ -103,6 +106,27 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
   const [reviewedFiles, setReviewedFiles] = useState<Set<string>>(new Set());
   const [checkedShas, setCheckedShas] = useState<Set<string>>(new Set());
   const [isCherryPicking, setIsCherryPicking] = useState(false);
+  const [fileContextMenu, setFileContextMenu] = useState<{
+    x: number;
+    y: number;
+    repo: RepoSummary;
+    targetBranch: string;
+    file: CommitFileChange;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!fileContextMenu) return;
+    const close = () => setFileContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fileContextMenu]);
 
   useEffect(() => {
     if (initialRepoId) {
@@ -697,6 +721,18 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                 onToggleDir={toggleDir}
                 dirKeyPrefix={`bcmp:${selectedRepo.id}:${baseBranch || 'HEAD'}:${targetBranch}`}
                 onSelect={(f) => openFileDiff(f)}
+                onItemContextMenu={(e, f) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setFileContextMenu({
+                    x: e.clientX || rect.right,
+                    y: e.clientY || rect.bottom,
+                    repo: selectedRepo,
+                    targetBranch,
+                    file: f
+                  });
+                }}
                 renderPrefix={(f) => {
                   const isChecked = checkedFiles.has(f.path);
                   return (
@@ -764,39 +800,20 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                   </>
                 )}
                 renderActions={(f) => (
-                  <>
-                    <button
-                      className="mini-btn"
-                      title={`Checkout ${f.path} from ${targetBranch} into working tree`}
-                      onClick={() =>
-                        void onGetFileFromRef(
-                          selectedRepo.path,
-                          targetBranch,
-                          f.path
-                        )
-                      }
-                    >
-                      <Download size={10} /> Checkout
-                    </button>
-                    <button
-                      className="mini-btn"
-                      title="Set as Compare Left (A)"
-                      onClick={() =>
-                        onCompareWithA(selectedRepo.path, f.path, targetBranch)
-                      }
-                    >
-                      A
-                    </button>
-                    <button
-                      className="mini-btn"
-                      title="Set as Compare Right (B)"
-                      onClick={() =>
-                        onCompareWithB(selectedRepo.path, f.path, targetBranch)
-                      }
-                    >
-                      B
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className="mini-btn row-action-icon"
+                    title={`Checkout ${f.path} from ${targetBranch} into working tree`}
+                    onClick={() =>
+                      void onGetFileFromRef(
+                        selectedRepo.path,
+                        targetBranch,
+                        f.path
+                      )
+                    }
+                  >
+                    <Download size={11} />
+                  </button>
                 )}
               />
             )}
@@ -896,6 +913,67 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
             )}
           </div>
         </div>
+      )}
+      {fileContextMenu && (
+        <ContextMenu x={fileContextMenu.x} y={fileContextMenu.y}>
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { file } = fileContextMenu;
+              setFileContextMenu(null);
+              openFileDiff(file);
+            }}
+          >
+            <Eye size={14} /> View Diff
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, targetBranch: branch, file } = fileContextMenu;
+              setFileContextMenu(null);
+              void onGetFileFromRef(repo.path, branch, file.path);
+            }}
+          >
+            <Download size={14} /> Checkout from {fileContextMenu.targetBranch}
+          </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, targetBranch: branch, file } = fileContextMenu;
+              setFileContextMenu(null);
+              onCompareWithA(repo.path, file.path, branch);
+            }}
+          >
+            Set as Compare Left (A)
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { repo, targetBranch: branch, file } = fileContextMenu;
+              setFileContextMenu(null);
+              onCompareWithB(repo.path, file.path, branch);
+            }}
+          >
+            Set as Compare Right (B)
+          </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              void navigator.clipboard.writeText(fileContextMenu.file.path);
+              setFileContextMenu(null);
+            }}
+          >
+            <Copy size={14} /> Copy Relative Path
+          </button>
+        </ContextMenu>
       )}
     </div>
   );

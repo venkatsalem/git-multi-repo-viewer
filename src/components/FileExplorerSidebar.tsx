@@ -456,8 +456,9 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     setRepoContextMenu(null);
-                    const x = Math.min(e.clientX, window.innerWidth - 220);
-                    const y = Math.min(e.clientY, window.innerHeight - 250);
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.clientX || rect.right;
+                    const y = e.clientY || rect.bottom;
                     setFileContextMenu({ x, y, repo, filePath: f.path });
                   }}
                   renderSuffix={(f) => {
@@ -467,36 +468,14 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
                     ) : null;
                   }}
                   renderActions={(f) => (
-                    <>
-                      <button
-                        className="mini-btn"
-                        title="Compare this file with another branch..."
-                        onClick={() => onCompareWithBranch(repo, f.path)}
-                      >
-                        <GitCompare size={11} />
-                      </button>
-                      <button
-                        className="mini-btn"
-                        title="Diff against HEAD"
-                        onClick={() => onCompareVsHead(repo, f.path)}
-                      >
-                        Diff
-                      </button>
-                      <button
-                        className="mini-btn"
-                        title="Set as Compare Left (A)"
-                        onClick={() => onCompareWithA(repo, f.path)}
-                      >
-                        A
-                      </button>
-                      <button
-                        className="mini-btn"
-                        title="Set as Compare Right (B)"
-                        onClick={() => onCompareWithB(repo, f.path)}
-                      >
-                        B
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      title="Diff against HEAD"
+                      onClick={() => onCompareVsHead(repo, f.path)}
+                    >
+                      Diff
+                    </button>
                   )}
                 />
               )}

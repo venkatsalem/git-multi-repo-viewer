@@ -677,12 +677,12 @@ textarea {
 .row-actions {
   display: none;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
 .tree-row:hover .row-actions,
-.tree-row.selected .row-actions {
+.tree-row:focus-within .row-actions {
   display: flex;
 }
 
@@ -694,6 +694,22 @@ textarea {
   font-size: 0.769rem;
   padding: 1px 5px;
   cursor: pointer;
+}
+
+.row-actions .mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  line-height: 1;
+}
+
+.row-actions .mini-btn.row-action-icon {
+  width: 20px;
+  padding: 0;
 }
 
 .mini-btn:hover {

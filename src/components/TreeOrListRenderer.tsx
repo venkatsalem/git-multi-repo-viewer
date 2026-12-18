@@ -4,7 +4,8 @@ import {
   ChevronRight,
   FileCode2,
   Folder,
-  FolderOpen
+  FolderOpen,
+  MoreHorizontal
 } from 'lucide-react';
 import {
   buildCompactTree,
@@ -61,6 +62,29 @@ export function TreeOrListRenderer<T>({
     [items]
   );
 
+  const renderRowActions = (item: T) => {
+    if (!renderActions && !onItemContextMenu) return null;
+    return (
+      <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+        {renderActions?.(item)}
+        {onItemContextMenu && (
+          <button
+            type="button"
+            className="mini-btn row-action-icon"
+            title="More actions (or right-click)"
+            aria-label="More actions"
+            onClick={(e) => {
+              e.stopPropagation();
+              onItemContextMenu(e, item);
+            }}
+          >
+            <MoreHorizontal size={12} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   if (viewMode === 'list') {
     return (
       <div>
@@ -89,14 +113,7 @@ export function TreeOrListRenderer<T>({
                 {dirPart && <span className="tree-subpath">{dirPart}</span>}
               </span>
               {renderSuffix?.(item)}
-              {renderActions && (
-                <div
-                  className="row-actions"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {renderActions(item)}
-                </div>
-              )}
+              {renderRowActions(item)}
             </div>
           );
         })}
@@ -167,11 +184,7 @@ export function TreeOrListRenderer<T>({
         />
         <span className="tree-label">{node.name}</span>
         {renderSuffix?.(item)}
-        {renderActions && (
-          <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-            {renderActions(item)}
-          </div>
-        )}
+        {renderRowActions(item)}
       </div>
     );
   }

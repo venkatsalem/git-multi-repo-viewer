@@ -6,6 +6,7 @@ import {
   CheckSquare,
   Copy,
   Download,
+  Eye,
   FolderTree,
   GitBranch,
   GitCommitHorizontal,
@@ -246,10 +247,19 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [commitMenu, setCommitMenu] = useState<{ x: number; y: number; commit: CommitInfo } | null>(null);
+  const [commitFileMenu, setCommitFileMenu] = useState<{
+    x: number;
+    y: number;
+    commit: CommitInfo;
+    file: CommitFileChange;
+  } | null>(null);
 
   useEffect(() => {
-    if (!commitMenu) return;
-    const close = () => setCommitMenu(null);
+    if (!commitMenu && !commitFileMenu) return;
+    const close = () => {
+      setCommitMenu(null);
+      setCommitFileMenu(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -259,7 +269,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [commitMenu]);
+  }, [commitMenu, commitFileMenu]);
 
   const selectedRepo = useMemo(
     () => repos.find((r) => r.id === selectedRepoId) ?? null,
@@ -917,6 +927,18 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                 onToggleDir={toggleDir}
                 dirKeyPrefix={`cmt:${selectedCommit.sha}`}
                 onSelect={(f) => onSelectCommitFile(selectedCommit, f)}
+                onItemContextMenu={(e, f) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCommitMenu(null);
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setCommitFileMenu({
+                    x: e.clientX || rect.right,
+                    y: e.clientY || rect.bottom,
+                    commit: selectedCommit,
+                    file: f
+                  });
+                }}
                 renderSuffix={(f) => (
                   <>
                     {f.additions !== null && f.additions > 0 && (
@@ -935,47 +957,20 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                   </>
                 )}
                 renderActions={(f) => (
-                  <>
-                    <button
-                      className="mini-btn"
-                      title="Checkout this file's commit version into current working tree (git checkout <sha> -- file)"
-                      onClick={() =>
-                        void onGetFileFromRef(
-                          selectedCommit.repoPath,
-                          selectedCommit.sha,
-                          f.path
-                        )
-                      }
-                    >
-                      <Download size={10} /> Checkout
-                    </button>
-                    <button
-                      className="mini-btn"
-                      title="Set this commit version as Compare A"
-                      onClick={() =>
-                        onCompareWithA(
-                          selectedCommit.repoPath,
-                          f.path,
-                          selectedCommit.sha
-                        )
-                      }
-                    >
-                      A
-                    </button>
-                    <button
-                      className="mini-btn"
-                      title="Set this commit version as Compare B"
-                      onClick={() =>
-                        onCompareWithB(
-                          selectedCommit.repoPath,
-                          f.path,
-                          selectedCommit.sha
-                        )
-                      }
-                    >
-                      B
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    className="mini-btn row-action-icon"
+                    title="Checkout this file's commit version into current working tree (git checkout <sha> -- file)"
+                    onClick={() =>
+                      void onGetFileFromRef(
+                        selectedCommit.repoPath,
+                        selectedCommit.sha,
+                        f.path
+                      )
+                    }
+                  >
+                    <Download size={11} />
+                  </button>
                 )}
               />
             )}
@@ -1047,6 +1042,67 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
             }}
           >
             <Copy size={14} /> Copy Commit SHA
+          </button>
+        </ContextMenu>
+      )}
+      {commitFileMenu && (
+        <ContextMenu x={commitFileMenu.x} y={commitFileMenu.y}>
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { commit, file } = commitFileMenu;
+              setCommitFileMenu(null);
+              onSelectCommitFile(commit, file);
+            }}
+          >
+            <Eye size={14} /> View Diff
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { commit, file } = commitFileMenu;
+              setCommitFileMenu(null);
+              void onGetFileFromRef(commit.repoPath, commit.sha, file.path);
+            }}
+          >
+            <Download size={14} /> Checkout to Working Tree
+          </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { commit, file } = commitFileMenu;
+              setCommitFileMenu(null);
+              onCompareWithA(commit.repoPath, file.path, commit.sha);
+            }}
+          >
+            Set as Compare Left (A)
+          </button>
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const { commit, file } = commitFileMenu;
+              setCommitFileMenu(null);
+              onCompareWithB(commit.repoPath, file.path, commit.sha);
+            }}
+          >
+            Set as Compare Right (B)
+          </button>
+
+          <div className="context-menu-divider" />
+
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              void navigator.clipboard.writeText(commitFileMenu.file.path);
+              setCommitFileMenu(null);
+            }}
+          >
+            <Copy size={14} /> Copy Relative Path
           </button>
         </ContextMenu>
       )}

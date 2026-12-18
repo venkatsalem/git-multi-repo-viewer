@@ -753,9 +753,10 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                 e.preventDefault();
                 e.stopPropagation();
                 setRepoContextMenu(null);
-                const x = Math.min(e.clientX, window.innerWidth - 260);
-                const y = Math.min(e.clientY, window.innerHeight - 380);
-                setContextMenu({ x, y, repo, file, section });
+                const rect = e.currentTarget.getBoundingClientRect();
+                const rawX = e.clientX || rect.right;
+                const rawY = e.clientY || rect.bottom;
+                setContextMenu({ x: rawX, y: rawY, repo, file, section });
               };
 
               const stagedSelectedKey =
@@ -1028,41 +1029,16 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                           </span>
                         </>
                       )}
-                      renderActions={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        return (
-                          <>
-                            <button
-                              className="mini-btn"
-                              title="Unstage file (keeps local edits in Unstaged)"
-                              onClick={() => void onUnstageFile(repo, c)}
-                            >
-                              −
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Hold / Do Not Commit"
-                              onClick={() => onToggleHold(k)}
-                            >
-                              Hold
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Set as Compare Left (A)"
-                              onClick={() => onCompareWithA(repo, c.path)}
-                            >
-                              A
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Set as Compare Right (B)"
-                              onClick={() => onCompareWithB(repo, c.path)}
-                            >
-                              B
-                            </button>
-                          </>
-                        );
-                      }}
+                      renderActions={(c) => (
+                        <button
+                          type="button"
+                          className="mini-btn row-action-icon"
+                          title="Unstage file (keeps local edits in Unstaged)"
+                          onClick={() => void onUnstageFile(repo, c)}
+                        >
+                          −
+                        </button>
+                      )}
                     />
                   </div>
                 )}
@@ -1164,48 +1140,16 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                           </>
                         );
                       }}
-                      renderActions={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        return (
-                          <>
-                            <button
-                              className="mini-btn"
-                              title="Stage file"
-                              onClick={() => void onStageFile(repo, c)}
-                            >
-                              +
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Hold / Do Not Commit"
-                              onClick={() => onToggleHold(k)}
-                            >
-                              Hold
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Discard local changes or delete untracked file"
-                              onClick={() => setDiscardTarget({ repo, file: c })}
-                            >
-                              ↺
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Set as Compare Left (A)"
-                              onClick={() => onCompareWithA(repo, c.path)}
-                            >
-                              A
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Set as Compare Right (B)"
-                              onClick={() => onCompareWithB(repo, c.path)}
-                            >
-                              B
-                            </button>
-                          </>
-                        );
-                      }}
+                      renderActions={(c) => (
+                        <button
+                          type="button"
+                          className="mini-btn row-action-icon"
+                          title="Stage file"
+                          onClick={() => void onStageFile(repo, c)}
+                        >
+                          +
+                        </button>
+                      )}
                     />
                   </div>
                 )}
@@ -1293,22 +1237,14 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
                       renderActions={(c) => {
                         const k = makeChangeKey(repo.id, c.path);
                         return (
-                          <>
-                            <button
-                              className="mini-btn"
-                              title="Resume / Unhold file"
-                              onClick={() => onToggleHold(k)}
-                            >
-                              Resume
-                            </button>
-                            <button
-                              className="mini-btn"
-                              title="Discard local changes or delete untracked file"
-                              onClick={() => setDiscardTarget({ repo, file: c })}
-                            >
-                              ↺
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            className="mini-btn row-action-icon"
+                            title="Resume / Unhold file"
+                            onClick={() => onToggleHold(k)}
+                          >
+                            <PlayCircle size={11} />
+                          </button>
                         );
                       }}
                     />
