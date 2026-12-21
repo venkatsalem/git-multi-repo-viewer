@@ -31,6 +31,7 @@ pub fn run() {
             shell_ops::get_initial_root,
             shell_ops::open_root_in_new_window,
             shell_ops::set_theme_source,
+            shell_ops::show_window,
             shell_ops::show_in_explorer,
             shell_ops::open_terminal,
             shell_ops::open_file_external,

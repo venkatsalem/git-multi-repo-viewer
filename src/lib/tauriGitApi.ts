@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { GitViewerApi } from "../../shared/api";
+import { initPlatform } from "../utils/platform";
 import type {
   AmendInfo,
   AmendRequest,
@@ -33,6 +34,7 @@ import type {
   SaveFileResult,
   StashEntry,
   TagListResult,
+  WorkspaceChangedPayload,
   WorkspaceScanResult,
 } from "../../shared/types";
 
@@ -103,6 +105,7 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     const nav = typeof navigator !== "undefined" ? navigator.platform.toLowerCase() : "";
     platform = nav.includes("mac") ? "darwin" : nav.includes("win") ? "win32" : "linux";
   }
+  initPlatform(platform);
 
   let latestSaveHandler: (() => Promise<boolean>) | null = null;
   let isDirtyFlag = false;
@@ -319,7 +322,8 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     stashDrop: (repoPath, stash) =>
       invoke<GitOpResult>("stash_drop", { repoPath, stash }),
     stashShow: (repoPath, stash) => invoke<string>("stash_show", { repoPath, stash }),
-    onWorkspaceChanged: (callback) => subscribeEvent<void>("workspace-changed", callback),
+    onWorkspaceChanged: (callback) =>
+      subscribeEvent<WorkspaceChangedPayload>("workspace-changed", callback),
     onScanProgress: (callback) =>
       subscribeEvent<{
         rootPath: string;

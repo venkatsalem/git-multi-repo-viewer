@@ -1,4 +1,4 @@
-use crate::git_runner::{assert_safe_ref, run_git, run_git_full, run_git_raw};
+use crate::git_runner::{assert_safe_ref, run_blocking, run_git, run_git_full, run_git_raw};
 use crate::types::*;
 use std::collections::HashMap;
 
@@ -42,7 +42,11 @@ fn require_stash(repo_path: &str, stash: &StashRef) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn stash_list(repo_path: String) -> Result<Vec<StashEntry>, String> {
+pub async fn stash_list(repo_path: String) -> Result<Vec<StashEntry>, String> {
+    run_blocking(move || stash_list_sync(repo_path)).await?
+}
+
+fn stash_list_sync(repo_path: String) -> Result<Vec<StashEntry>, String> {
     let out = run_git(&repo_path, &["stash", "list", "--format=%gd%x1f%H%x1f%ct%x1f%gs"])?;
     let mut entries = Vec::new();
     for line in out.lines() {
@@ -89,7 +93,13 @@ pub fn stash_list(repo_path: String) -> Result<Vec<StashEntry>, String> {
 }
 
 #[tauri::command]
-pub fn stash_push(repo_path: String, options: Option<StashPushOptions>) -> GitOpResult {
+pub async fn stash_push(repo_path: String, options: Option<StashPushOptions>) -> GitOpResult {
+    run_blocking(move || stash_push_sync(repo_path, options))
+        .await
+        .unwrap_or_else(|e| fail_op(e, "Stash failed"))
+}
+
+fn stash_push_sync(repo_path: String, options: Option<StashPushOptions>) -> GitOpResult {
     let opts = options.unwrap_or_default();
     let mut args = vec!["stash", "push"];
     if opts.include_untracked {
@@ -178,40 +188,51 @@ fn apply_or_pop(repo_path: &str, stash: &StashRef, verb: &str) -> GitOpResult {
 }
 
 #[tauri::command]
-pub fn stash_apply(repo_path: String, stash: StashRef) -> GitOpResult {
-    apply_or_pop(&repo_path, &stash, "apply")
+pub async fn stash_apply(repo_path: String, stash: StashRef) -> GitOpResult {
+    run_blocking(move || apply_or_pop(&repo_path, &stash, "apply"))
+        .await
+        .unwrap_or_else(|e| fail_op(e, "Stash apply failed"))
 }
 
 #[tauri::command]
-pub fn stash_pop(repo_path: String, stash: StashRef) -> GitOpResult {
-    apply_or_pop(&repo_path, &stash, "pop")
+pub async fn stash_pop(repo_path: String, stash: StashRef) -> GitOpResult {
+    run_blocking(move || apply_or_pop(&repo_path, &stash, "pop"))
+        .await
+        .unwrap_or_else(|e| fail_op(e, "Stash pop failed"))
 }
 
 #[tauri::command]
-pub fn stash_drop(repo_path: String, stash: StashRef) -> GitOpResult {
-    match require_stash(&repo_path, &stash)
-        .and_then(|ref_name| run_git(&repo_path, &["stash", "drop", &ref_name]).map(|_| ref_name))
-    {
-        Ok(ref_name) => GitOpResult {
-            ok: true,
-            summary: format!("Dropped {}.", ref_name),
-            error: None,
-            conflicts: None,
-            noop: None,
-        },
-        Err(e) => fail_op(e, "Stash drop failed"),
-    }
+pub async fn stash_drop(repo_path: String, stash: StashRef) -> GitOpResult {
+    run_blocking(move || {
+        match require_stash(&repo_path, &stash)
+            .and_then(|ref_name| run_git(&repo_path, &["stash", "drop", &ref_name]).map(|_| ref_name))
+        {
+            Ok(ref_name) => GitOpResult {
+                ok: true,
+                summary: format!("Dropped {}.", ref_name),
+                error: None,
+                conflicts: None,
+                noop: None,
+            },
+            Err(e) => fail_op(e, "Stash drop failed"),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Stash drop failed"))
 }
 
 #[tauri::command]
-pub fn stash_show(repo_path: String, stash: StashRef) -> Result<String, String> {
-    let ref_name = require_stash(&repo_path, &stash)?;
-    if let Ok(out) = run_git(&repo_path, &["stash", "show", "--include-untracked", "--stat", &ref_name]) {
-        return Ok(out.trim_end().to_string());
-    }
-    Ok(run_git(&repo_path, &["stash", "show", "--stat", &ref_name])?
-        .trim_end()
-        .to_string())
+pub async fn stash_show(repo_path: String, stash: StashRef) -> Result<String, String> {
+    run_blocking(move || {
+        let ref_name = require_stash(&repo_path, &stash)?;
+        if let Ok(out) = run_git(&repo_path, &["stash", "show", "--include-untracked", "--stat", &ref_name]) {
+            return Ok(out.trim_end().to_string());
+        }
+        Ok(run_git(&repo_path, &["stash", "show", "--stat", &ref_name])?
+            .trim_end()
+            .to_string())
+    })
+    .await?
 }
 
 fn list_remote_names(repo_path: &str) -> Result<Vec<String>, String> {
@@ -242,7 +263,11 @@ fn require_tag_name(repo_path: &str, name: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn tag_list(repo_path: String) -> Result<TagListResult, String> {
+pub async fn tag_list(repo_path: String) -> Result<TagListResult, String> {
+    run_blocking(move || tag_list_sync(repo_path)).await?
+}
+
+fn tag_list_sync(repo_path: String) -> Result<TagListResult, String> {
     let format = "%(refname)%1f%(objecttype)%1f%(objectname)%1f%(*objectname)%1f%(creatordate:unix)%1f%(taggername)%1f%(contents:subject)";
     let fmt_arg = format!("--format={}", format);
     let out = run_git(
@@ -319,9 +344,13 @@ pub fn tag_list(repo_path: String) -> Result<TagListResult, String> {
 }
 
 #[tauri::command]
-pub fn tag_list_remote(repo_path: String, remote: String) -> Result<HashMap<String, String>, String> {
-    let name = require_remote(&repo_path, &remote)?;
-    let out = run_git(&repo_path, &["ls-remote", "--tags", "--refs", &name])?;
+pub async fn tag_list_remote(repo_path: String, remote: String) -> Result<HashMap<String, String>, String> {
+    run_blocking(move || tag_list_remote_sync(&repo_path, &remote)).await?
+}
+
+fn tag_list_remote_sync(repo_path: &str, remote: &str) -> Result<HashMap<String, String>, String> {
+    let name = require_remote(repo_path, remote)?;
+    let out = run_git(repo_path, &["ls-remote", "--tags", "--refs", &name])?;
     let mut result = HashMap::new();
     for line in out.lines() {
         let trimmed = line.trim();
@@ -337,100 +366,116 @@ pub fn tag_list_remote(repo_path: String, remote: String) -> Result<HashMap<Stri
 }
 
 #[tauri::command]
-pub fn tag_create(repo_path: String, req: CreateTagRequest) -> GitOpResult {
-    let res: Result<GitOpResult, String> = (|| {
-        let name = require_tag_name(&repo_path, &req.name)?;
-        let target_raw = req.target.as_deref().unwrap_or("HEAD");
-        let target = assert_safe_ref(if target_raw.trim().is_empty() { "HEAD" } else { target_raw }, "commit")?;
-        let target_commit = format!("{}^{{commit}}", target);
-        let sha = run_git(&repo_path, &["rev-parse", "--verify", "--quiet", &target_commit])
-            .map_err(|_| format!("\"{}\" is not a commit in this repository.", target))?
-            .trim()
-            .to_string();
+pub async fn tag_create(repo_path: String, req: CreateTagRequest) -> GitOpResult {
+    run_blocking(move || {
+        let res: Result<GitOpResult, String> = (|| {
+            let name = require_tag_name(&repo_path, &req.name)?;
+            let target_raw = req.target.as_deref().unwrap_or("HEAD");
+            let target = assert_safe_ref(if target_raw.trim().is_empty() { "HEAD" } else { target_raw }, "commit")?;
+            let target_commit = format!("{}^{{commit}}", target);
+            let sha = run_git(&repo_path, &["rev-parse", "--verify", "--quiet", &target_commit])
+                .map_err(|_| format!("\"{}\" is not a commit in this repository.", target))?
+                .trim()
+                .to_string();
 
-        let msg = req.message.as_deref().unwrap_or("").trim().to_string();
-        if msg.is_empty() {
-            run_git(&repo_path, &["tag", &name, &sha])?;
-        } else {
-            run_git(&repo_path, &["tag", "-a", "-m", &msg, &name, &sha])?;
-        }
-        let short: String = sha.chars().take(7).collect();
-        Ok(GitOpResult {
-            ok: true,
-            summary: format!(
-                "Created {} tag {} at {}.",
-                if msg.is_empty() { "lightweight" } else { "annotated" },
-                name,
-                short
-            ),
-            error: None,
-            conflicts: None,
-            noop: None,
-        })
-    })();
-    res.unwrap_or_else(|e| fail_op(e, "Could not create the tag"))
-}
-
-#[tauri::command]
-pub fn tag_delete(repo_path: String, name: String) -> GitOpResult {
-    match require_tag_name(&repo_path, &name)
-        .and_then(|clean| run_git(&repo_path, &["tag", "-d", &clean]).map(|_| clean))
-    {
-        Ok(clean) => GitOpResult {
-            ok: true,
-            summary: format!("Deleted local tag {}.", clean),
-            error: None,
-            conflicts: None,
-            noop: None,
-        },
-        Err(e) => fail_op(e, "Could not delete the tag"),
-    }
-}
-
-#[tauri::command]
-pub fn tag_push(repo_path: String, remote: String, name: String) -> GitOpResult {
-    let res: Result<GitOpResult, String> = (|| {
-        let remote_name = require_remote(&repo_path, &remote)?;
-        let clean = require_tag_name(&repo_path, &name)?;
-        let refspec = format!("refs/tags/{}:refs/tags/{}", clean, clean);
-        run_git(&repo_path, &["push", &remote_name, &refspec])?;
-        Ok(GitOpResult {
-            ok: true,
-            summary: format!("Pushed tag {} to {}.", clean, remote_name),
-            error: None,
-            conflicts: None,
-            noop: None,
-        })
-    })();
-    res.unwrap_or_else(|e| fail_op(e, "Could not push the tag"))
-}
-
-#[tauri::command]
-pub fn tag_delete_remote(repo_path: String, remote: String, name: String) -> GitOpResult {
-    let res: Result<GitOpResult, String> = (|| {
-        let remote_name = require_remote(&repo_path, &remote)?;
-        let clean = require_tag_name(&repo_path, &name)?;
-        let remote_tags = tag_list_remote(repo_path.clone(), remote_name.clone())?;
-        if !remote_tags.contains_key(&clean) {
-            return Ok(GitOpResult {
-                ok: false,
-                summary: "Could not delete the remote tag".to_string(),
-                error: Some(format!("Tag {} does not exist on {}.", clean, remote_name)),
+            let msg = req.message.as_deref().unwrap_or("").trim().to_string();
+            if msg.is_empty() {
+                run_git(&repo_path, &["tag", &name, &sha])?;
+            } else {
+                run_git(&repo_path, &["tag", "-a", "-m", &msg, &name, &sha])?;
+            }
+            let short: String = sha.chars().take(7).collect();
+            Ok(GitOpResult {
+                ok: true,
+                summary: format!(
+                    "Created {} tag {} at {}.",
+                    if msg.is_empty() { "lightweight" } else { "annotated" },
+                    name,
+                    short
+                ),
+                error: None,
                 conflicts: None,
                 noop: None,
-            });
+            })
+        })();
+        res.unwrap_or_else(|e| fail_op(e, "Could not create the tag"))
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Could not create the tag"))
+}
+
+#[tauri::command]
+pub async fn tag_delete(repo_path: String, name: String) -> GitOpResult {
+    run_blocking(move || {
+        match require_tag_name(&repo_path, &name)
+            .and_then(|clean| run_git(&repo_path, &["tag", "-d", &clean]).map(|_| clean))
+        {
+            Ok(clean) => GitOpResult {
+                ok: true,
+                summary: format!("Deleted local tag {}.", clean),
+                error: None,
+                conflicts: None,
+                noop: None,
+            },
+            Err(e) => fail_op(e, "Could not delete the tag"),
         }
-        let ref_arg = format!("refs/tags/{}", clean);
-        run_git(&repo_path, &["push", &remote_name, "--delete", &ref_arg])?;
-        Ok(GitOpResult {
-            ok: true,
-            summary: format!("Deleted tag {} on {}.", clean, remote_name),
-            error: None,
-            conflicts: None,
-            noop: None,
-        })
-    })();
-    res.unwrap_or_else(|e| fail_op(e, "Could not delete the remote tag"))
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Could not delete the tag"))
+}
+
+#[tauri::command]
+pub async fn tag_push(repo_path: String, remote: String, name: String) -> GitOpResult {
+    run_blocking(move || {
+        let res: Result<GitOpResult, String> = (|| {
+            let remote_name = require_remote(&repo_path, &remote)?;
+            let clean = require_tag_name(&repo_path, &name)?;
+            let refspec = format!("refs/tags/{}:refs/tags/{}", clean, clean);
+            run_git(&repo_path, &["push", &remote_name, &refspec])?;
+            Ok(GitOpResult {
+                ok: true,
+                summary: format!("Pushed tag {} to {}.", clean, remote_name),
+                error: None,
+                conflicts: None,
+                noop: None,
+            })
+        })();
+        res.unwrap_or_else(|e| fail_op(e, "Could not push the tag"))
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Could not push the tag"))
+}
+
+#[tauri::command]
+pub async fn tag_delete_remote(repo_path: String, remote: String, name: String) -> GitOpResult {
+    run_blocking(move || {
+        let res: Result<GitOpResult, String> = (|| {
+            let remote_name = require_remote(&repo_path, &remote)?;
+            let clean = require_tag_name(&repo_path, &name)?;
+            let remote_tags = tag_list_remote_sync(&repo_path, &remote_name)?;
+            if !remote_tags.contains_key(&clean) {
+                return Ok(GitOpResult {
+                    ok: false,
+                    summary: "Could not delete the remote tag".to_string(),
+                    error: Some(format!("Tag {} does not exist on {}.", clean, remote_name)),
+                    conflicts: None,
+                    noop: None,
+                });
+            }
+            let ref_arg = format!("refs/tags/{}", clean);
+            run_git(&repo_path, &["push", &remote_name, "--delete", &ref_arg])?;
+            Ok(GitOpResult {
+                ok: true,
+                summary: format!("Deleted tag {} on {}.", clean, remote_name),
+                error: None,
+                conflicts: None,
+                noop: None,
+            })
+        })();
+        res.unwrap_or_else(|e| fail_op(e, "Could not delete the remote tag"))
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Could not delete the remote tag"))
 }
 
 fn resolve_commit(repo_path: &str, git_ref: &str) -> Result<String, String> {
@@ -483,7 +528,11 @@ fn commit_parents(repo_path: &str, sha: &str) -> usize {
 }
 
 #[tauri::command]
-pub fn reset_preview(repo_path: String, sha: String) -> Result<ResetPreview, String> {
+pub async fn reset_preview(repo_path: String, sha: String) -> Result<ResetPreview, String> {
+    run_blocking(move || reset_preview_sync(repo_path, sha)).await?
+}
+
+fn reset_preview_sync(repo_path: String, sha: String) -> Result<ResetPreview, String> {
     let resolved = resolve_commit(&repo_path, &sha)?;
     let (branch, detached, head_sha) = current_branch_info(&repo_path)?;
     let subject = run_git(&repo_path, &["log", "-1", "--format=%s", &resolved, "--"])?
@@ -531,7 +580,13 @@ pub fn reset_preview(repo_path: String, sha: String) -> Result<ResetPreview, Str
 }
 
 #[tauri::command]
-pub fn reset_branch(repo_path: String, sha: String, mode: String) -> GitOpResult {
+pub async fn reset_branch(repo_path: String, sha: String, mode: String) -> GitOpResult {
+    run_blocking(move || reset_branch_sync(repo_path, sha, mode))
+        .await
+        .unwrap_or_else(|e| fail_op(e, "Reset failed"))
+}
+
+fn reset_branch_sync(repo_path: String, sha: String, mode: String) -> GitOpResult {
     let res: Result<GitOpResult, String> = (|| {
         if mode != "soft" && mode != "mixed" && mode != "hard" {
             return Err(format!("Unknown reset mode: \"{}\"", mode));
@@ -559,7 +614,11 @@ pub fn reset_branch(repo_path: String, sha: String, mode: String) -> GitOpResult
 }
 
 #[tauri::command]
-pub fn revert_preview(repo_path: String, sha: String) -> Result<RevertPreview, String> {
+pub async fn revert_preview(repo_path: String, sha: String) -> Result<RevertPreview, String> {
+    run_blocking(move || revert_preview_sync(repo_path, sha)).await?
+}
+
+fn revert_preview_sync(repo_path: String, sha: String) -> Result<RevertPreview, String> {
     let resolved = resolve_commit(&repo_path, &sha)?;
     let (branch, detached, _) = current_branch_info(&repo_path)?;
     let subject = run_git(&repo_path, &["log", "-1", "--format=%s", &resolved, "--"])?
@@ -593,7 +652,13 @@ pub fn revert_preview(repo_path: String, sha: String) -> Result<RevertPreview, S
 }
 
 #[tauri::command]
-pub fn revert_commit(repo_path: String, sha: String) -> GitOpResult {
+pub async fn revert_commit(repo_path: String, sha: String) -> GitOpResult {
+    run_blocking(move || revert_commit_sync(repo_path, sha))
+        .await
+        .unwrap_or_else(|e| fail_op(e, "Revert failed"))
+}
+
+fn revert_commit_sync(repo_path: String, sha: String) -> GitOpResult {
     let resolved = match resolve_commit(&repo_path, &sha) {
         Ok(s) => s,
         Err(e) => return fail_op(e, "Revert failed"),
@@ -659,17 +724,21 @@ pub fn revert_commit(repo_path: String, sha: String) -> GitOpResult {
 }
 
 #[tauri::command]
-pub fn amend_info(repo_path: String) -> Result<AmendInfo, String> {
-    let (_branch, _detached, head_sha) = current_branch_info(&repo_path)?;
-    let message = run_git(&repo_path, &["log", "-1", "--format=%B", &head_sha, "--"])?;
-    let subject = run_git(&repo_path, &["log", "-1", "--format=%s", &head_sha, "--"])?;
-    let parents = commit_parents(&repo_path, &head_sha);
+pub async fn amend_info(repo_path: String) -> Result<AmendInfo, String> {
+    run_blocking(move || amend_info_sync(&repo_path)).await?
+}
+
+fn amend_info_sync(repo_path: &str) -> Result<AmendInfo, String> {
+    let (_branch, _detached, head_sha) = current_branch_info(repo_path)?;
+    let message = run_git(repo_path, &["log", "-1", "--format=%B", &head_sha, "--"])?;
+    let subject = run_git(repo_path, &["log", "-1", "--format=%s", &head_sha, "--"])?;
+    let parents = commit_parents(repo_path, &head_sha);
     let containing = run_git(
-        &repo_path,
+        repo_path,
         &["for-each-ref", "--contains", &head_sha, "--format=%(refname:short)", "refs/remotes"],
     )
     .unwrap_or_default();
-    let staged = run_git(&repo_path, &["diff", "--cached", "--name-only", "-z"]).unwrap_or_default();
+    let staged = run_git(repo_path, &["diff", "--cached", "--name-only", "-z"]).unwrap_or_default();
 
     Ok(AmendInfo {
         short_sha: head_sha.chars().take(7).collect(),
@@ -691,56 +760,60 @@ pub fn amend_info(repo_path: String) -> Result<AmendInfo, String> {
 }
 
 #[tauri::command]
-pub fn amend_commit(repo_path: String, req: AmendRequest) -> GitOpResult {
-    let res: Result<GitOpResult, String> = (|| {
-        let info = amend_info(repo_path.clone())?;
-        let new_msg_opt = req.message.as_deref().map(|s| s.trim().to_string());
-        if let Some(ref m) = new_msg_opt {
-            if m.is_empty() {
-                return Err("The commit message cannot be empty.".to_string());
+pub async fn amend_commit(repo_path: String, req: AmendRequest) -> GitOpResult {
+    run_blocking(move || {
+        let res: Result<GitOpResult, String> = (|| {
+            let info = amend_info_sync(&repo_path)?;
+            let new_msg_opt = req.message.as_deref().map(|s| s.trim().to_string());
+            if let Some(ref m) = new_msg_opt {
+                if m.is_empty() {
+                    return Err("The commit message cannot be empty.".to_string());
+                }
             }
-        }
-        let message_changed = new_msg_opt
-            .as_deref()
-            .map(|m| m != info.message.trim())
-            .unwrap_or(false);
+            let message_changed = new_msg_opt
+                .as_deref()
+                .map(|m| m != info.message.trim())
+                .unwrap_or(false);
 
-        if req.include_staged && info.staged_files.is_empty() && !message_changed {
-            return Err("Nothing to amend: no staged changes and the message is unchanged.".to_string());
-        }
-        if !req.include_staged && !message_changed {
-            return Err("Nothing to amend: the message is unchanged and staged changes are not included.".to_string());
-        }
+            if req.include_staged && info.staged_files.is_empty() && !message_changed {
+                return Err("Nothing to amend: no staged changes and the message is unchanged.".to_string());
+            }
+            if !req.include_staged && !message_changed {
+                return Err("Nothing to amend: the message is unchanged and staged changes are not included.".to_string());
+            }
 
-        let mut args = vec!["commit", "--amend"];
-        let msg_val = new_msg_opt.unwrap_or_default();
-        if message_changed {
-            args.push("-m");
-            args.push(&msg_val);
-        } else {
-            args.push("--no-edit");
-        }
-        if !req.include_staged {
-            args.push("--only");
-        }
-        run_git(&repo_path, &args)?;
-        let head = run_git(&repo_path, &["rev-parse", "--short", "HEAD"])?
-            .trim()
-            .to_string();
-        let suffix = if let Some(first_remote) = info.pushed_to.first() {
-            format!(". It was already on {}: pushing needs --force-with-lease.", first_remote)
-        } else {
-            ".".to_string()
-        };
-        Ok(GitOpResult {
-            ok: true,
-            summary: format!("Amended {} → {}{}", info.short_sha, head, suffix),
-            error: None,
-            conflicts: None,
-            noop: None,
-        })
-    })();
-    res.unwrap_or_else(|e| fail_op(e, "Amend failed"))
+            let mut args = vec!["commit", "--amend"];
+            let msg_val = new_msg_opt.unwrap_or_default();
+            if message_changed {
+                args.push("-m");
+                args.push(&msg_val);
+            } else {
+                args.push("--no-edit");
+            }
+            if !req.include_staged {
+                args.push("--only");
+            }
+            run_git(&repo_path, &args)?;
+            let head = run_git(&repo_path, &["rev-parse", "--short", "HEAD"])?
+                .trim()
+                .to_string();
+            let suffix = if let Some(first_remote) = info.pushed_to.first() {
+                format!(". It was already on {}: pushing needs --force-with-lease.", first_remote)
+            } else {
+                ".".to_string()
+            };
+            Ok(GitOpResult {
+                ok: true,
+                summary: format!("Amended {} → {}{}", info.short_sha, head, suffix),
+                error: None,
+                conflicts: None,
+                noop: None,
+            })
+        })();
+        res.unwrap_or_else(|e| fail_op(e, "Amend failed"))
+    })
+    .await
+    .unwrap_or_else(|e| fail_op(e, "Amend failed"))
 }
 
 fn status_code_str(c: char) -> String {
@@ -751,7 +824,15 @@ fn status_code_str(c: char) -> String {
 }
 
 #[tauri::command]
-pub fn file_history(
+pub async fn file_history(
+    repo_path: String,
+    file_path: String,
+    limit: Option<usize>,
+) -> Result<Vec<FileHistoryEntry>, String> {
+    run_blocking(move || file_history_sync(repo_path, file_path, limit)).await?
+}
+
+fn file_history_sync(
     repo_path: String,
     file_path: String,
     limit: Option<usize>,
@@ -759,7 +840,7 @@ pub fn file_history(
     if file_path.is_empty() || file_path.contains('\0') {
         return Err("Invalid file path.".to_string());
     }
-    let max = limit.unwrap_or(300).clamp(1, 2000);
+    let max = limit.unwrap_or(100).clamp(1, 2000);
     let max_str = max.to_string();
     let format = "--format=%x1e%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%P%x1f%D%x1f%s";
     let out = run_git(
@@ -827,7 +908,7 @@ pub fn file_history(
     Ok(entries)
 }
 
-const MAX_BLAME_LINES: usize = 20000;
+const MAX_BLAME_LINES: usize = 5000;
 
 fn parse_blame_header(line: &str) -> Option<&str> {
     let mut parts = line.split_whitespace();
@@ -841,7 +922,15 @@ fn parse_blame_header(line: &str) -> Option<&str> {
 }
 
 #[tauri::command]
-pub fn file_blame(
+pub async fn file_blame(
+    repo_path: String,
+    file_path: String,
+    rev: Option<String>,
+) -> Result<FileBlameResult, String> {
+    run_blocking(move || file_blame_sync(repo_path, file_path, rev)).await?
+}
+
+fn file_blame_sync(
     repo_path: String,
     file_path: String,
     rev: Option<String>,
@@ -849,7 +938,13 @@ pub fn file_blame(
     if file_path.is_empty() || file_path.contains('\0') {
         return Err("Invalid file path.".to_string());
     }
-    let mut args = vec!["blame".to_string(), "--line-porcelain".to_string()];
+    let range = format!("1,{}", MAX_BLAME_LINES + 1);
+    let mut args = vec![
+        "blame".to_string(),
+        "--line-porcelain".to_string(),
+        "-L".to_string(),
+        range,
+    ];
     if let Some(ref r) = rev {
         if !r.trim().is_empty() {
             args.push(assert_safe_ref(r, "revision")?);
@@ -859,7 +954,20 @@ pub fn file_blame(
     args.push(file_path);
 
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = run_git(&repo_path, &arg_refs)?;
+    let out = match run_git(&repo_path, &arg_refs) {
+        Ok(s) => s,
+        Err(e) => {
+            if e.to_lowercase().contains("has only 0 lines") {
+                return Ok(FileBlameResult {
+                    commits: HashMap::new(),
+                    lines: Vec::new(),
+                    total_lines: 0,
+                    truncated: false,
+                });
+            }
+            return Err(e);
+        }
+    };
     if out.contains('\0') {
         return Err("This looks like a binary file; blame is only available for text files.".to_string());
     }

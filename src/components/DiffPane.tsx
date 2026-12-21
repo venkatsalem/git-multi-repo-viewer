@@ -1,7 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import '../monacoSetup';
-import { DiffEditor, Editor } from '@monaco-editor/react';
-import type * as monaco from 'monaco-editor';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { monaco } from '../monacoSetup';
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -256,7 +254,7 @@ function slotToSource(slot: CompareSlot): CompareSource {
   };
 }
 
-export const DiffPane: React.FC<DiffPaneProps> = ({
+export const DiffPane: React.FC<DiffPaneProps> = React.memo(({
   viewerState,
   repos,
   baselineMap,
@@ -274,22 +272,30 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   const [sideBySide, setSideBySide] = useState(true);
   const [ignoreTrimWhitespace, setIgnoreTrimWhitespace] = useState(false);
   const [wordWrap, setWordWrap] = useState<'auto' | 'on' | 'off'>('auto');
-  const [paneWidth, setPaneWidth] = useState(900);
+  const [isCompactWidth, setIsCompactWidth] = useState(false);
+  const [isNarrowSideBySide, setIsNarrowSideBySide] = useState(false);
   const [diffData, setDiffData] = useState<DiffContentResult | null>(null);
   const [fileData, setFileData] = useState<FileContentResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [contentReady, setContentReady] = useState(false);
   const [refsByRepo, setRefsByRepo] = useState<Record<string, RepoRefs>>({});
   const [filesByRepo, setFilesByRepo] = useState<Record<string, FileEntry[]>>({});
 
   const diffEditorRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const diffHostRef = useRef<HTMLDivElement | null>(null);
+  const fileHostRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastShownModeRef = useRef<'none' | 'file' | 'diff'>('none');
 
   // --- Inline editing state -------------------------------------------------
-  /** Bumped per navigation load; used as the editors' key (fresh mount). */
-  const [loadSeq, setLoadSeq] = useState(0);
   /** Hard reload of the current view (only ever used while clean). */
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [loadedPayload, setLoadedPayload] = useState<{
+    seq: number;
+    loaded: Loaded;
+  } | null>(null);
   const [editMeta, setEditMeta] = useState<WorkingFileMeta | null>(null);
   const [editBlock, setEditBlock] = useState<EditBlockReason | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -300,7 +306,7 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   const bufRef = useRef<BufferRef | null>(null);
   const navTokenRef = useRef(0);
   const requestRef = useRef<LoadRequest | null>(null);
-  /** Text + meta of the latest load, picked up by the editor's onMount. */
+  /** Text + meta of the latest load, picked up when attaching the editor buffer. */
   const pendingRef = useRef<{ meta?: WorkingFileMeta; text: string } | null>(null);
   const checkingRef = useRef(false);
   const callbacksRef = useRef({ onDirtyChange, onSaved, onNotify });
@@ -311,18 +317,116 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
       ? baselineMap[viewerState.repo.id]
       : undefined;
 
+  const monacoTheme = resolvedTheme === 'dark' ? 'vs-dark' : 'vs';
+  const effectiveWordWrap: 'on' | 'off' =
+    wordWrap === 'on' || (wordWrap === 'auto' && isCompactWidth) ? 'on' : 'off';
+  const editable = Boolean(editMeta) && !editBlock;
+
+  const editorOptions = useMemo<monaco.editor.IStandaloneEditorConstructionOptions>(
+    () => ({
+      readOnly: !editable,
+      unusualLineTerminators: 'off',
+      minimap: { enabled: false },
+      wordWrap: effectiveWordWrap,
+      fontFamily: editorFont,
+      fontSize: editorFontSize ?? 13,
+      scrollBeyondLastLine: false,
+      automaticLayout: true
+    }),
+    [editable, effectiveWordWrap, editorFont, editorFontSize]
+  );
+
+  const diffEditorOptions = useMemo<monaco.editor.IDiffEditorConstructionOptions>(
+    () => ({
+      readOnly: !editable,
+      originalEditable: false,
+      unusualLineTerminators: 'off',
+      renderSideBySide: sideBySide,
+      useInlineViewWhenSpaceIsLimited: true,
+      renderSideBySideInlineBreakpoint: 720,
+      compactMode: isCompactWidth,
+      wordWrap: effectiveWordWrap,
+      ignoreTrimWhitespace,
+      minimap: { enabled: false },
+      fontFamily: editorFont,
+      fontSize: editorFontSize ?? 13,
+      scrollBeyondLastLine: false,
+      automaticLayout: true,
+      renderOverviewRuler: true
+    }),
+    [
+      editable,
+      sideBySide,
+      isCompactWidth,
+      effectiveWordWrap,
+      ignoreTrimWhitespace,
+      editorFont,
+      editorFontSize
+    ]
+  );
+
+  const editorOptionsRef = useRef(editorOptions);
+  editorOptionsRef.current = editorOptions;
+  const diffEditorOptionsRef = useRef(diffEditorOptions);
+  diffEditorOptionsRef.current = diffEditorOptions;
+  const monacoThemeRef = useRef(monacoTheme);
+  monacoThemeRef.current = monacoTheme;
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setPaneWidth(entry.contentRect.width);
+        const w = entry.contentRect.width;
+        setIsCompactWidth((prev) => {
+          const next = w > 0 && w < 680;
+          return prev === next ? prev : next;
+        });
+        setIsNarrowSideBySide((prev) => {
+          const next = w > 0 && w < 720;
+          return prev === next ? prev : next;
+        });
       }
-      diffEditorRef.current?.layout();
-      editorRef.current?.layout();
     });
     ro.observe(el);
     return () => ro.disconnect();
+  }, [Boolean(viewerState)]);
+
+  useEffect(() => {
+    monaco.editor.setTheme(monacoTheme);
+  }, [monacoTheme]);
+
+  useEffect(() => {
+    editorRef.current?.updateOptions(editorOptions);
+  }, [editorOptions]);
+
+  useEffect(() => {
+    diffEditorRef.current?.updateOptions(diffEditorOptions);
+  }, [diffEditorOptions]);
+
+  // Dispose reused Monaco editors and their active models on unmount.
+  useEffect(() => {
+    return () => {
+      detachBuffer();
+      const ed = editorRef.current;
+      if (ed) {
+        const m = ed.getModel();
+        ed.setModel(null);
+        ed.dispose();
+        m?.dispose();
+        editorRef.current = null;
+      }
+      const diffEd = diffEditorRef.current;
+      if (diffEd) {
+        const pair = diffEd.getModel();
+        diffEd.setModel(null);
+        diffEd.dispose();
+        pair?.original?.dispose();
+        pair?.modified?.dispose();
+        diffEditorRef.current = null;
+      }
+      lastShownModeRef.current = 'none';
+    };
   }, []);
 
   const notify = (kind: 'success' | 'error', message: string) =>
@@ -673,14 +777,26 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
     if (!viewerState) {
       requestRef.current = null;
       setCurrentRequest(null);
+      setContentReady(false);
+      setLoadError(null);
       setDiffData(null);
       setFileData(null);
+      setLoadedPayload(null);
       setEditMeta(null);
       setEditBlock(null);
+      lastShownModeRef.current = 'none';
       return;
     }
 
     setLoading(true);
+    setContentReady(false);
+    setLoadError(null);
+    setDiffData(null);
+    setFileData(null);
+    setLoadedPayload(null);
+    setEditMeta(null);
+    setEditBlock(null);
+    lastShownModeRef.current = 'none';
     const req = buildRequest(viewerState, baselineShaForView);
     requestRef.current = req;
     setCurrentRequest(req);
@@ -699,16 +815,97 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
           setDiffData(loaded.res);
           setFileData(null);
         }
-        setLoadSeq((n) => n + 1);
+        setLoadError(null);
+        setContentReady(true);
+        setLoadedPayload({ seq: token, loaded });
       })
       .catch((err) => {
         if (token !== navTokenRef.current) return;
-        notify('error', err instanceof Error ? err.message : 'Failed to load content');
+        const msg = err instanceof Error ? err.message : 'Failed to load content';
+        setLoadError(msg);
+        setContentReady(false);
+        notify('error', msg);
       })
       .finally(() => {
         if (token === navTokenRef.current) setLoading(false);
       });
   }, [viewerState, baselineShaForView, reloadNonce]);
+
+  // Swap text models onto the single reused editor / diffEditor instance so
+  // clicking between files does not destroy and recreate Monaco widgets.
+  useLayoutEffect(() => {
+    if (!loadedPayload) return;
+    const { loaded } = loadedPayload;
+
+    if (loaded.type === 'file') {
+      if (loaded.res.isBinary) {
+        detachBuffer();
+        lastShownModeRef.current = 'none';
+        return;
+      }
+      const host = fileHostRef.current;
+      if (!host) return;
+      let ed = editorRef.current;
+      if (!ed) {
+        ed = monaco.editor.create(host, {
+          ...editorOptionsRef.current,
+          theme: monacoThemeRef.current
+        });
+        editorRef.current = ed;
+      }
+      const nextModel = monaco.editor.createModel(loaded.res.content, loaded.res.language);
+      const prevModel = ed.getModel();
+      ed.setModel(nextModel);
+      prevModel?.dispose();
+      ed.updateOptions(editorOptionsRef.current);
+      ed.setScrollTop(0);
+      ed.setScrollLeft(0);
+      ed.setPosition({ lineNumber: 1, column: 1 });
+      if (lastShownModeRef.current !== 'file') {
+        ed.layout();
+      }
+      lastShownModeRef.current = 'file';
+      attachBuffer(ed, monaco);
+      return;
+    }
+
+    if (loaded.res.isBinary) {
+      detachBuffer();
+      lastShownModeRef.current = 'none';
+      return;
+    }
+    const host = diffHostRef.current;
+    if (!host) return;
+    let diffEd = diffEditorRef.current;
+    if (!diffEd) {
+      diffEd = monaco.editor.createDiffEditor(host, {
+        ...diffEditorOptionsRef.current,
+        theme: monacoThemeRef.current
+      });
+      diffEditorRef.current = diffEd;
+    }
+    const origModel = monaco.editor.createModel(loaded.res.leftContent, loaded.res.language);
+    const modModel = monaco.editor.createModel(loaded.res.rightContent, loaded.res.language);
+    const prevPair = diffEd.getModel();
+    // Swap models BEFORE disposing the previous pair so DiffEditorWidget never
+    // observes a disposed model.
+    diffEd.setModel({ original: origModel, modified: modModel });
+    prevPair?.original?.dispose();
+    prevPair?.modified?.dispose();
+    diffEd.updateOptions(diffEditorOptionsRef.current);
+    const origEd = diffEd.getOriginalEditor();
+    const modEd = diffEd.getModifiedEditor();
+    origEd.setScrollTop(0);
+    origEd.setScrollLeft(0);
+    modEd.setScrollTop(0);
+    modEd.setScrollLeft(0);
+    modEd.setPosition({ lineNumber: 1, column: 1 });
+    if (lastShownModeRef.current !== 'diff') {
+      diffEd.layout();
+    }
+    lastShownModeRef.current = 'diff';
+    attachBuffer(modEd, monaco);
+  }, [loadedPayload]);
 
   // Fetch refs & file list when in custom-compare mode
   useEffect(() => {
@@ -767,7 +964,6 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
   }
 
   const workingTarget = workingTargetOf(currentRequest);
-  const editable = Boolean(editMeta) && !editBlock;
   // Deleted files in a diff already say "deleted/missing" in the label row.
   const showReadOnlyChip =
     !editable &&
@@ -1124,25 +1320,21 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
                 className={`icon-btn ${sideBySide ? 'active' : ''}`}
                 title={
                   sideBySide
-                    ? paneWidth < 720
+                    ? isNarrowSideBySide
                       ? 'Side-by-Side (auto-inline below 720px)'
                       : 'Side-by-Side Diff'
                     : 'Inline Diff'
                 }
                 onClick={() => setSideBySide((v) => !v)}
               >
-                {sideBySide && paneWidth >= 720 ? (
+                {sideBySide && !isNarrowSideBySide ? (
                   <Columns2 size={14} />
                 ) : (
                   <Rows2 size={14} />
                 )}
               </button>
               <button
-                className={`btn ${
-                  wordWrap === 'on' || (wordWrap === 'auto' && paneWidth < 680)
-                    ? 'btn-primary'
-                    : ''
-                }`}
+                className={`btn ${effectiveWordWrap === 'on' ? 'btn-primary' : ''}`}
                 style={{ padding: '2px 7px', fontSize: 11 }}
                 onClick={() =>
                   setWordWrap((prev) =>
@@ -1225,79 +1417,50 @@ export const DiffPane: React.FC<DiffPaneProps> = ({
         </div>
       )}
 
-      <div className="editor-container" ref={containerRef}>
-        {loading ? (
-          <div className="empty-state">Loading content...</div>
-        ) : viewerState.mode === 'file-view' && fileData ? (
-          fileData.isBinary ? (
-            <div className="empty-state">{fileData.content}</div>
-          ) : (
-            <Editor
-              key={loadSeq}
-              height="100%"
-              theme={resolvedTheme === 'dark' ? 'vs-dark' : 'vs'}
-              language={fileData.language}
-              defaultValue={fileData.content}
-              onMount={(editor, m) => {
-                editorRef.current = editor;
-                attachBuffer(editor, m);
-              }}
-              options={{
-                readOnly: !editable,
-                unusualLineTerminators: 'off',
-                minimap: { enabled: false },
-                wordWrap:
-                  wordWrap === 'on' || (wordWrap === 'auto' && paneWidth < 680)
-                    ? 'on'
-                    : 'off',
-                fontFamily: editorFont,
-                fontSize: editorFontSize ?? 13,
-                scrollBeyondLastLine: false,
-                automaticLayout: true
-              }}
-            />
-          )
-        ) : diffData ? (
-          diffData.isBinary ? (
-            <div className="empty-state">
-              Binary or oversized file cannot be diffed in text view.
-            </div>
-          ) : (
-            <DiffEditor
-              key={loadSeq}
-              height="100%"
-              theme={resolvedTheme === 'dark' ? 'vs-dark' : 'vs'}
-              language={diffData.language}
-              original={diffData.leftContent}
-              modified={diffData.rightContent}
-              onMount={(editor, m) => {
-                diffEditorRef.current = editor;
-                attachBuffer(editor.getModifiedEditor(), m);
-              }}
-              options={{
-                readOnly: !editable,
-                originalEditable: false,
-                unusualLineTerminators: 'off',
-                renderSideBySide: sideBySide,
-                useInlineViewWhenSpaceIsLimited: true,
-                renderSideBySideInlineBreakpoint: 720,
-                compactMode: paneWidth > 0 && paneWidth < 680,
-                wordWrap:
-                  wordWrap === 'on' || (wordWrap === 'auto' && paneWidth < 680)
-                    ? 'on'
-                    : 'off',
-                ignoreTrimWhitespace,
-                minimap: { enabled: false },
-                fontFamily: editorFont,
-                fontSize: editorFontSize ?? 13,
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                renderOverviewRuler: true
-              }}
-            />
-          )
-        ) : null}
+      <div className="editor-container" ref={containerRef} style={{ position: 'relative' }}>
+        <div
+          ref={fileHostRef}
+          style={{
+            width: '100%',
+            height: '100%',
+            display:
+              contentReady &&
+              viewerState.mode === 'file-view' &&
+              fileData &&
+              !fileData.isBinary
+                ? 'block'
+                : 'none'
+          }}
+        />
+        <div
+          ref={diffHostRef}
+          style={{
+            width: '100%',
+            height: '100%',
+            display:
+              contentReady &&
+              viewerState.mode !== 'file-view' &&
+              diffData &&
+              !diffData.isBinary
+                ? 'block'
+                : 'none'
+          }}
+        />
+        {!loading && contentReady && viewerState.mode === 'file-view' && fileData?.isBinary && (
+          <div className="empty-state">{fileData.content}</div>
+        )}
+        {!loading && contentReady && viewerState.mode !== 'file-view' && diffData?.isBinary && (
+          <div className="empty-state">
+            Binary or oversized file cannot be diffed in text view.
+          </div>
+        )}
+        {!loading && loadError && <div className="empty-state">{loadError}</div>}
+        {loading && (
+          <div className="editor-loading-overlay" style={{ opacity: 1 }}>
+            <div className="empty-state">Loading content...</div>
+          </div>
+        )}
       </div>
     </div>
   );
-};
+});

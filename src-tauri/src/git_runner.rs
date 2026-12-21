@@ -42,7 +42,9 @@ pub fn run_git_raw(repo_path: &str, args: &[&str], stdin_data: Option<&[u8]>) ->
     }
 
     let mut cmd = Command::new(git_executable());
-    cmd.arg("-c").arg("core.quotepath=false");
+    cmd.arg("--no-optional-locks")
+        .arg("-c")
+        .arg("core.quotepath=false");
     cmd.args(args);
     cmd.current_dir(repo_path);
     cmd.env("LC_MESSAGES", "C");
@@ -228,4 +230,16 @@ pub fn detect_language(file_path: &str) -> String {
         _ => "plaintext",
     }
     .to_string()
+}
+
+/// Runs blocking git or file I/O off Tauri's IPC/event-loop thread so the UI
+/// stays responsive and separate commands can execute concurrently.
+pub async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("Background task failed: {e}"))
 }

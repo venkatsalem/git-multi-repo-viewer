@@ -5,7 +5,7 @@ import { Star } from 'lucide-react';
 export const RepoStar: React.FC<{
   starred: boolean;
   onToggle: () => void;
-}> = ({ starred, onToggle }) => (
+}> = React.memo(({ starred, onToggle }) => (
   <button
     type="button"
     className="icon-btn repo-star"
@@ -19,14 +19,14 @@ export const RepoStar: React.FC<{
   >
     <Star size={12} fill={starred ? 'currentColor' : 'none'} />
   </button>
-);
+));
 
 /** Toolbar toggle: show only starred repos in every tab. */
 export const StarredOnlyButton: React.FC<{
   starredOnly: boolean;
   starredCount: number;
   onToggle: () => void;
-}> = ({ starredOnly, starredCount, onToggle }) => (
+}> = React.memo(({ starredOnly, starredCount, onToggle }) => (
   <button
     className={`icon-btn starred-only-btn ${starredOnly ? 'active' : ''}`}
     title={
@@ -41,4 +41,4 @@ export const StarredOnlyButton: React.FC<{
   >
     <Star size={14} fill={starredOnly ? 'currentColor' : 'none'} />
   </button>
-);
+));

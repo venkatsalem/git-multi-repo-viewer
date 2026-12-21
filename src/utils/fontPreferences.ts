@@ -93,7 +93,17 @@ export function loadFontPreferences(): FontPreferences {
   }
 }
 
+let googleSansLoaded = false;
+
+export function ensureFontLoaded(fontFamily: string): void {
+  if (!googleSansLoaded && fontFamily.toLowerCase().includes('google sans')) {
+    googleSansLoaded = true;
+    void import('../styles/google-sans.css');
+  }
+}
+
 export function applyFontPreferences(prefs: FontPreferences): void {
+  ensureFontLoaded(prefs.uiFont);
   const root = document.documentElement;
   root.style.setProperty('--font-ui', prefs.uiFont);
   root.style.setProperty('--font-ui-size', `${prefs.uiFontSize}px`);

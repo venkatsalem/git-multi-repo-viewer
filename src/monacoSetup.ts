@@ -1,22 +1,85 @@
-import * as monaco from 'monaco-editor';
-import { loader } from '@monaco-editor/react';
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
+import 'monaco-editor/esm/vs/editor/edcore.main';
+import 'monaco-editor/esm/vs/basic-languages/monaco.contribution';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
-import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
-import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
-import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
 self.MonacoEnvironment = {
-  getWorker(_workerId: string, label: string) {
-    if (label === 'json') return new jsonWorker();
-    if (label === 'css' || label === 'scss' || label === 'less')
-      return new cssWorker();
-    if (label === 'html' || label === 'handlebars' || label === 'razor')
-      return new htmlWorker();
-    if (label === 'typescript' || label === 'javascript')
-      return new tsWorker();
+  getWorker() {
     return new editorWorker();
   }
 };
 
-loader.config({ monaco });
+// Lightweight JSON/JSONC tokenizer so dropping Monaco's language-service
+// workers (ts/css/html/json) keeps syntax highlighting for JSON files.
+if (!monaco.languages.getLanguages().some((l) => l.id === 'json')) {
+  monaco.languages.register({
+    id: 'json',
+    extensions: ['.json', '.jsonc', '.bowerrc', '.jshintrc', '.jscsrc', '.eslintrc', '.babelrc', '.har'],
+    aliases: ['JSON', 'json'],
+    mimetypes: ['application/json']
+  });
+
+  monaco.languages.setLanguageConfiguration('json', {
+    wordPattern: /(-?\d*\.\d\w*)|([^`~!@#%^&*()\-=+[{\]}\\|;:'",.<>/?\s]+)/g,
+    comments: {
+      lineComment: '//',
+      blockComment: ['/*', '*/']
+    },
+    brackets: [
+      ['{', '}'],
+      ['[', ']']
+    ],
+    autoClosingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '"', close: '"', notIn: ['string'] }
+    ],
+    surroundingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '"', close: '"' }
+    ]
+  });
+
+  monaco.languages.setMonarchTokensProvider('json', {
+    defaultToken: '',
+    tokenPostfix: '.json',
+    brackets: [
+      { open: '{', close: '}', token: 'delimiter.bracket' },
+      { open: '[', close: ']', token: 'delimiter.array' }
+    ],
+    keywords: ['true', 'false', 'null'],
+    escapes: /\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})/,
+    tokenizer: {
+      root: [
+        [/[ \t\r\n]+/, 'white'],
+        [/\/\*/, 'comment', '@comment'],
+        [/\/\/.*$/, 'comment'],
+        [/"(?:[^"\\]|\\.)*"(?=\s*:)/, 'string.key.json'],
+        [/"/, 'string.value.json', '@string'],
+        [/-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/, 'number'],
+        [/[a-zA-Z_]\w*/, {
+          cases: {
+            '@keywords': 'keyword',
+            '@default': 'identifier'
+          }
+        }],
+        [/[{}[\]]/, '@brackets'],
+        [/[:,]/, 'delimiter']
+      ],
+      string: [
+        [/[^\\"]+/, 'string.value.json'],
+        [/@escapes/, 'string.escape'],
+        [/\\./, 'string.escape.invalid'],
+        [/"/, 'string.value.json', '@pop']
+      ],
+      comment: [
+        [/[^/*]+/, 'comment'],
+        [/\*\//, 'comment', '@pop'],
+        [/[/*]/, 'comment']
+      ]
+    }
+  });
+}
+
+export { monaco };

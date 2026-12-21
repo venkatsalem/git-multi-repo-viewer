@@ -52,7 +52,7 @@ pub fn decode_text(buf: &[u8]) -> DecodedText {
     let bom = detect_bom(buf);
     if bom == Some("utf16le") || bom == Some("utf16be") {
         let body = &buf[2..];
-        if body.len() % 2 != 0 {
+        if !body.len().is_multiple_of(2) {
             return DecodedText {
                 text: String::new(),
                 is_binary: true,
@@ -60,7 +60,7 @@ pub fn decode_text(buf: &[u8]) -> DecodedText {
             };
         }
         let mut units = Vec::with_capacity(body.len() / 2);
-        for chunk in body.chunks_exact(2) {
+        for chunk in body.as_chunks::<2>().0 {
             let u = if bom == Some("utf16le") {
                 u16::from_le_bytes([chunk[0], chunk[1]])
             } else {

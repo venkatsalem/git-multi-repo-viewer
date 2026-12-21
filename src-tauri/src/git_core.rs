@@ -1,6 +1,6 @@
 use crate::git_runner::{
-    assert_safe_ref, detect_language, run_git, run_git_bytes, run_git_for_paths, run_git_full,
-    run_git_raw, run_git_with_input, to_posix_path, MAX_PATH_ARGS_CHARS,
+    assert_safe_ref, detect_language, run_blocking, run_git, run_git_bytes, run_git_for_paths,
+    run_git_full, run_git_with_input, to_posix_path, MAX_PATH_ARGS_CHARS,
 };
 use crate::shell_ops::{save_last_workspace_root, AppState};
 use crate::text_file::{
@@ -262,14 +262,7 @@ fn get_repo_summary(root_path: &str, repo_path: &str) -> RepoSummary {
 
     match run_git(
         repo_path,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-uall",
-            "-z",
-        ],
+        &["status", "--porcelain=v2", "--branch", "-uall", "-z"],
     ) {
         Ok(status_raw) => {
             let (branch, upstream, ahead, behind, head_sha, changes) =
@@ -327,18 +320,6 @@ fn git_pool() -> &'static rayon::ThreadPool {
     })
 }
 
-/// Runs blocking git work off Tauri's IPC/event-loop thread so the UI stays
-/// responsive and separate commands can execute concurrently.
-async fn run_blocking<T, F>(f: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| format!("Background task failed: {e}"))
-}
-
 fn scan_repo_paths(
     root_path: &str,
     repo_paths: &[String],
@@ -359,34 +340,38 @@ fn scan_repo_paths(
     let app = app.unwrap();
     let total = repo_paths.len();
     let completed = std::sync::Mutex::new(Vec::<RepoSummary>::with_capacity(total));
+    let pending_batch = std::sync::Mutex::new(Vec::<RepoSummary>::new());
     let last_emit = std::sync::Mutex::new(Instant::now() - Duration::from_millis(200));
 
     git_pool().install(|| {
         repo_paths.par_iter().for_each(|rp| {
             let summary = get_repo_summary(root_path, rp);
-            let mut list = completed.lock().unwrap();
-            list.push(summary);
-            let should_emit = {
+            {
+                let mut list = completed.lock().unwrap();
+                list.push(summary.clone());
+            }
+            let batch_to_emit = {
+                let mut pending = pending_batch.lock().unwrap();
+                pending.push(summary);
                 let mut last = last_emit.lock().unwrap();
                 if last.elapsed() >= Duration::from_millis(100) {
                     *last = Instant::now();
-                    true
+                    Some(std::mem::take(&mut *pending))
                 } else {
-                    false
+                    None
                 }
             };
-            if should_emit {
-                let mut snap = list.clone();
-                drop(list);
-                sort_repos(&mut snap);
-                let _ = app.emit(
-                    "workspace-scan-progress",
-                    ScanProgressPayload {
-                        root_path: root_path.to_string(),
-                        repos: snap,
-                        total_count: total,
-                    },
-                );
+            if let Some(batch) = batch_to_emit {
+                if !batch.is_empty() {
+                    let _ = app.emit(
+                        "workspace-scan-progress",
+                        ScanProgressPayload {
+                            root_path: root_path.to_string(),
+                            repos: batch,
+                            total_count: total,
+                        },
+                    );
+                }
             }
         });
     });
@@ -481,6 +466,99 @@ pub async fn scan_repos(
     .await
 }
 
+fn normalize_watch_path(p: &str) -> String {
+    let posix = to_posix_path(p);
+    let trimmed = posix.trim_end_matches('/');
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_relevant_git_internal_path(rel_after_git_norm: &str) -> bool {
+    let rel = rel_after_git_norm.trim_start_matches('/');
+    if rel.is_empty() {
+        return false;
+    }
+    let lower = rel.to_lowercase();
+    if lower.ends_with(".lock") || lower.ends_with(".tmp") {
+        return false;
+    }
+    matches!(
+        lower.as_str(),
+        "head"
+            | "index"
+            | "merge_head"
+            | "rebase_head"
+            | "cherry_pick_head"
+            | "revert_head"
+            | "packed-refs"
+    ) || lower.starts_with("refs/")
+}
+
+/// Checks a path already normalized and made relative to a repo or workspace root.
+/// Slices only `rel_norm` itself so Unicode case-folding length changes can never panic.
+fn is_relevant_relative_path(rel_norm: &str) -> bool {
+    let rel = rel_norm.trim_start_matches('/');
+    if rel.is_empty() {
+        return true;
+    }
+    if rel == ".git" {
+        return false;
+    }
+    if let Some(after_git) = rel.strip_prefix(".git/") {
+        return is_relevant_git_internal_path(after_git);
+    }
+    if let Some(git_pos) = rel.find("/.git/") {
+        return is_relevant_git_internal_path(&rel[git_pos + "/.git/".len()..]);
+    }
+    if rel.ends_with("/.git") {
+        return false;
+    }
+    !rel.split('/')
+        .any(|segment| segment != ".git" && SKIP_DIRS.contains(&segment))
+}
+
+fn classify_watch_event_path(path: &Path, repo_matchers: &[(String, String)]) -> Option<String> {
+    let norm = normalize_watch_path(&path.to_string_lossy());
+
+    for (norm_repo, orig_repo) in repo_matchers {
+        let rel_norm = if norm == *norm_repo {
+            Some("")
+        } else {
+            norm.strip_prefix(norm_repo.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+        };
+        if let Some(rel) = rel_norm {
+            return is_relevant_relative_path(rel).then(|| orig_repo.clone());
+        }
+    }
+    None
+}
+
+fn deduplicate_watch_roots(repo_paths: &[String]) -> Vec<PathBuf> {
+    let mut pairs: Vec<(String, PathBuf)> = repo_paths
+        .iter()
+        .map(|p| (normalize_watch_path(p), PathBuf::from(p)))
+        .collect();
+    pairs.sort_by_key(|(norm, _)| norm.len());
+
+    let mut roots: Vec<(String, PathBuf)> = Vec::new();
+    for (norm, pb) in pairs {
+        let covered = roots.iter().any(|(existing, _)| {
+            norm == *existing
+                || norm
+                    .strip_prefix(existing.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        if !covered {
+            roots.push((norm, pb));
+        }
+    }
+    roots.into_iter().map(|(_, pb)| pb).collect()
+}
+
 #[tauri::command]
 pub fn watch_workspace(
     app: AppHandle,
@@ -491,10 +569,45 @@ pub fn watch_workspace(
         if let Some(tx) = stop_guard.take() {
             let _ = tx.send(());
         }
-        if !Path::new(&root_path).is_dir() {
+        if root_path.trim().is_empty() || !Path::new(&root_path).is_dir() {
             return Ok(());
         }
 
+        let cached_repos: Vec<String> = state
+            .discovered_repos
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().and_then(|(root, paths)| {
+                    if normalize_watch_path(root) == normalize_watch_path(&root_path) {
+                        Some(
+                            paths
+                                .iter()
+                                .filter(|p| Path::new(p.as_str()).is_dir())
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_default();
+
+        let watch_targets = if cached_repos.is_empty() {
+            vec![PathBuf::from(&root_path)]
+        } else {
+            deduplicate_watch_roots(&cached_repos)
+        };
+
+        let mut repo_matchers: Vec<(String, String)> = cached_repos
+            .into_iter()
+            .map(|p| (normalize_watch_path(&p), p))
+            .collect();
+        // Longest path first so nested repositories match the innermost repo.
+        repo_matchers.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+        let norm_root = normalize_watch_path(&root_path);
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         *stop_guard = Some(stop_tx);
 
@@ -509,34 +622,84 @@ pub fn watch_workspace(
                 return;
             };
 
-            if watcher
-                .watch(Path::new(&root_path), RecursiveMode::Recursive)
-                .is_err()
-            {
+            let mut watching_any = false;
+            for target in &watch_targets {
+                if watcher.watch(target, RecursiveMode::Recursive).is_ok() {
+                    watching_any = true;
+                }
+            }
+            if !watching_any {
                 return;
             }
 
-            let mut last_emit = Instant::now() - Duration::from_secs(2);
+            let debounce = Duration::from_millis(500);
+            let max_wait = Duration::from_secs(2);
+            let mut pending_repos: HashSet<String> = HashSet::new();
+            let mut pending_unscoped = false;
+            let mut debounce_deadline: Option<Instant> = None;
+            let mut first_pending: Option<Instant> = None;
+
             loop {
                 if stop_rx.try_recv().is_ok() {
                     break;
                 }
-                match ev_rx.recv_timeout(Duration::from_millis(400)) {
+                let timeout = match debounce_deadline {
+                    Some(deadline) => deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(250)),
+                    None => Duration::from_millis(250),
+                };
+                match ev_rx.recv_timeout(timeout) {
                     Ok(Ok(event)) => {
-                        let relevant = event.paths.iter().any(|p| {
-                            let s = p.to_string_lossy();
-                            !s.contains("node_modules")
-                                && !s.contains("index.lock")
-                                && !s.contains("\\.git\\objects")
-                                && !s.contains("/.git/objects")
-                        });
-                        if relevant && last_emit.elapsed() >= Duration::from_millis(800) {
-                            last_emit = Instant::now();
-                            let _ = app.emit("workspace-changed", ());
+                        let mut hit = false;
+                        for p in &event.paths {
+                            if let Some(repo_path) = classify_watch_event_path(p, &repo_matchers) {
+                                pending_repos.insert(repo_path);
+                                hit = true;
+                            } else if repo_matchers.is_empty() {
+                                let norm = normalize_watch_path(&p.to_string_lossy());
+                                let rel_norm = if norm == norm_root {
+                                    ""
+                                } else {
+                                    norm.strip_prefix(norm_root.as_str())
+                                        .and_then(|rest| rest.strip_prefix('/'))
+                                        .unwrap_or(norm.as_str())
+                                };
+                                if is_relevant_relative_path(rel_norm) {
+                                    pending_unscoped = true;
+                                    hit = true;
+                                }
+                            }
+                        }
+                        if hit {
+                            let now = Instant::now();
+                            first_pending.get_or_insert(now);
+                            debounce_deadline = Some(now + debounce);
                         }
                     }
                     Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+
+                let has_pending = !pending_repos.is_empty() || pending_unscoped;
+                if has_pending {
+                    let deadline_reached = debounce_deadline
+                        .is_some_and(|deadline| Instant::now() >= deadline);
+                    let max_wait_reached = first_pending
+                        .is_some_and(|start| start.elapsed() >= max_wait);
+                    if deadline_reached || max_wait_reached {
+                        let repo_paths: Vec<String> = pending_repos.drain().collect();
+                        pending_unscoped = false;
+                        debounce_deadline = None;
+                        first_pending = None;
+                        let _ = app.emit(
+                            "workspace-changed",
+                            WorkspaceChangedPayload {
+                                root_path: root_path.clone(),
+                                repo_paths,
+                            },
+                        );
+                    }
                 }
             }
         });
@@ -695,6 +858,65 @@ fn parse_numstat_map(numstat_raw: &str) -> HashMap<String, (Option<i64>, Option<
     map
 }
 
+/// Parses combined `git diff --raw --numstat -M -z` output.
+/// Git emits all `--raw` records (each starting with `:`) first, followed by
+/// all `--numstat -z` records.
+fn parse_raw_and_numstat_z(combined: &str) -> Vec<CommitFileChange> {
+    let tokens: Vec<&str> = combined.split('\0').collect();
+    let mut statuses: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut i = 0;
+
+    while i < tokens.len() {
+        let tok = tokens[i];
+        if tok.is_empty() {
+            i += 1;
+            continue;
+        }
+        if !tok.starts_with(':') {
+            break;
+        }
+        i += 1;
+        let status_tok = tok.rsplit(' ').next().unwrap_or("M");
+        let code = status_tok.chars().next().unwrap_or('M');
+        if code == 'R' || code == 'C' {
+            let old_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
+            let new_p = to_posix_path(tokens.get(i + 1).copied().unwrap_or(""));
+            i += 2;
+            if !new_p.is_empty() {
+                statuses.push((map_status_code(code), new_p, Some(old_p)));
+            }
+        } else {
+            let file_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
+            i += 1;
+            if !file_p.is_empty() {
+                statuses.push((map_status_code(code), file_p, None));
+            }
+        }
+    }
+
+    let numstat_rest = if i < tokens.len() {
+        tokens[i..].join("\0")
+    } else {
+        String::new()
+    };
+    let stat_map = parse_numstat_map(&numstat_rest);
+
+    let mut results = Vec::with_capacity(statuses.len());
+    for (status, path, old_path) in statuses {
+        let (additions, deletions) = stat_map.get(&path).copied().unwrap_or((None, None));
+        results.push(CommitFileChange {
+            path,
+            old_path,
+            status,
+            additions,
+            deletions,
+            matches_base: None,
+        });
+    }
+    results.sort_by(|a, b| a.path.cmp(&b.path));
+    results
+}
+
 #[tauri::command]
 pub async fn get_commit_files(
     repo_path: String,
@@ -708,56 +930,21 @@ fn get_commit_files_sync(
     sha: String,
 ) -> Result<Vec<CommitFileChange>, String> {
     let clean_sha = assert_safe_ref(&sha, "commit")?;
-    let name_status = run_git(
+    let combined = run_git(
         &repo_path,
-        &["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-M", "-z", &clean_sha],
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--raw",
+            "--numstat",
+            "-r",
+            "-M",
+            "-z",
+            &clean_sha,
+        ],
     )?;
-    let numstat = run_git(
-        &repo_path,
-        &["diff-tree", "--root", "--no-commit-id", "--numstat", "-r", "-M", "-z", &clean_sha],
-    )?;
-    let stat_map = parse_numstat_map(&numstat);
-
-    let mut results = Vec::new();
-    let tokens: Vec<&str> = name_status.split('\0').collect();
-    let mut i = 0;
-    while i < tokens.len() {
-        let status_tok = tokens[i];
-        i += 1;
-        if status_tok.is_empty() {
-            continue;
-        }
-        let code = status_tok.chars().next().unwrap_or('M');
-        if code == 'R' || code == 'C' {
-            let old_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
-            let new_p = to_posix_path(tokens.get(i + 1).copied().unwrap_or(""));
-            i += 2;
-            let (additions, deletions) = stat_map.get(&new_p).copied().unwrap_or((None, None));
-            results.push(CommitFileChange {
-                path: new_p,
-                old_path: Some(old_p),
-                status: map_status_code(code),
-                additions,
-                deletions,
-                matches_base: None,
-            });
-        } else {
-            let file_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
-            i += 1;
-            let (additions, deletions) = stat_map.get(&file_p).copied().unwrap_or((None, None));
-            results.push(CommitFileChange {
-                path: file_p,
-                old_path: None,
-                status: map_status_code(code),
-                additions,
-                deletions,
-                matches_base: None,
-            });
-        }
-    }
-
-    results.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(results)
+    Ok(parse_raw_and_numstat_z(&combined))
 }
 
 #[tauri::command]
@@ -1104,8 +1291,85 @@ fn get_diff_sync(left: CompareSource, right: CompareSource) -> DiffContentResult
     }
 }
 
+const MAX_UNTRACKED_DIFF_TOTAL_BYTES: usize = 10 * 1024 * 1024;
+
+/// Builds a unified new-file patch for an untracked file in Rust without
+/// spawning one `git diff --no-index` process per file.
+fn format_untracked_file_diff(
+    repo_path: &str,
+    rel_path: &str,
+    remaining_bytes: usize,
+) -> Option<String> {
+    let abs = resolve_repo_file(repo_path, rel_path).ok()?;
+    let meta = fs::metadata(&abs).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let posix = to_posix_path(rel_path);
+    #[cfg(unix)]
+    let file_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            "100755"
+        } else {
+            "100644"
+        }
+    };
+    #[cfg(not(unix))]
+    let file_mode = "100644";
+    let max_bytes = MAX_EDIT_FILE_BYTES.min(remaining_bytes);
+    if meta.len() as usize > max_bytes {
+        return Some(format!(
+            "diff --git a/{p} b/{p}\nnew file mode {mode}\n--- /dev/null\n+++ b/{p}\n# [Omitted: file exceeds diff size limit ({} bytes)]\n",
+            meta.len(),
+            p = posix,
+            mode = file_mode
+        ));
+    }
+    let bytes = fs::read(&abs).ok()?;
+    let sample_len = bytes.len().min(8192);
+    if bytes[..sample_len].contains(&0) {
+        return Some(format!(
+            "diff --git a/{p} b/{p}\nnew file mode {mode}\nBinary files /dev/null and b/{p} differ\n",
+            p = posix,
+            mode = file_mode
+        ));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if text.is_empty() {
+        return Some(format!(
+            "diff --git a/{p} b/{p}\nnew file mode {mode}\n--- /dev/null\n+++ b/{p}\n",
+            p = posix,
+            mode = file_mode
+        ));
+    }
+    let ends_with_nl = text.ends_with('\n');
+    let body_slice = if ends_with_nl {
+        &text[..text.len() - 1]
+    } else {
+        &text
+    };
+    let lines: Vec<&str> = body_slice.split('\n').collect();
+    let mut patch = String::with_capacity(text.len() + lines.len() + 128);
+    patch.push_str(&format!(
+        "diff --git a/{p} b/{p}\nnew file mode {mode}\n--- /dev/null\n+++ b/{p}\n@@ -0,0 +1,{} @@\n",
+        lines.len(),
+        p = posix,
+        mode = file_mode
+    ));
+    for line in lines {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    if !ends_with_nl {
+        patch.push_str("\\ No newline at end of file\n");
+    }
+    Some(patch)
+}
+
 /// Returns unified patch text (`git diff`) for the given repo paths.
-/// Untracked files are emitted as new-file diffs via `git diff --no-index`.
+/// Untracked files are emitted as new-file diffs in Rust to avoid per-file git spawns.
 #[tauri::command]
 pub async fn get_diff_text(
     repo_path: String,
@@ -1128,50 +1392,57 @@ fn get_diff_text_sync(
     if !paths.is_empty() {
         let mut base_args: Vec<&str> = vec!["diff", "--no-color", "--no-ext-diff"];
         match mode {
-            DiffTextMode::Head => {
-                // An unborn branch has no HEAD; staged files are the best baseline.
-                if run_git(&repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
-                    base_args.push("HEAD");
-                } else {
-                    base_args.push("--cached");
-                }
-            }
+            DiffTextMode::Head => base_args.push("HEAD"),
             DiffTextMode::Staged => base_args.push("--cached"),
             DiffTextMode::Working => {}
         }
-        for chunk in crate::git_runner::chunk_paths(&paths) {
+        for (idx, chunk) in crate::git_runner::chunk_paths(&paths)
+            .into_iter()
+            .enumerate()
+        {
             let mut args = base_args.clone();
             args.push("--");
             args.extend_from_slice(&chunk);
-            let (stdout, _) = run_git_full(&repo_path, &args)?;
-            out.push_str(&stdout);
+            match run_git_full(&repo_path, &args) {
+                Ok((stdout, _)) => out.push_str(&stdout),
+                Err(err) => {
+                    // An unborn branch has no HEAD; fall back to staged files only if HEAD is missing.
+                    if idx == 0
+                        && mode == DiffTextMode::Head
+                        && run_git(&repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"])
+                            .is_err()
+                    {
+                        base_args = vec!["diff", "--no-color", "--no-ext-diff", "--cached"];
+                        let mut retry_args = base_args.clone();
+                        retry_args.push("--");
+                        retry_args.extend_from_slice(&chunk);
+                        let (stdout, _) = run_git_full(&repo_path, &retry_args)?;
+                        out.push_str(&stdout);
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         }
     }
 
-    if mode != DiffTextMode::Staged {
+    if mode != DiffTextMode::Staged && !untracked_paths.is_empty() {
+        let mut untracked_bytes = 0usize;
         for path in &untracked_paths {
-            let res = run_git_raw(
-                &repo_path,
-                &[
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--no-index",
-                    "--",
-                    "/dev/null",
-                    path,
-                ],
-                None,
-            )?;
-            // `--no-index` exits 1 whenever the files differ, so stdout is the
-            // signal that a patch was produced.
-            if !res.stdout.is_empty() {
+            let remaining = MAX_UNTRACKED_DIFF_TOTAL_BYTES.saturating_sub(untracked_bytes);
+            if remaining == 0 {
                 if !out.is_empty() && !out.ends_with('\n') {
                     out.push('\n');
                 }
-                out.push_str(&String::from_utf8_lossy(&res.stdout));
-            } else if !res.success && !res.stderr.trim().is_empty() {
-                return Err(res.stderr.trim().to_string());
+                out.push_str("# [Remaining untracked files omitted: total diff size limit reached]\n");
+                break;
+            }
+            if let Some(patch) = format_untracked_file_diff(&repo_path, path, remaining) {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                untracked_bytes += patch.len();
+                out.push_str(&patch);
             }
         }
     }
@@ -1200,46 +1471,52 @@ fn read_file_sync(repo_path: String, file_path: String) -> FileContentResult {
 }
 
 #[tauri::command]
-pub fn stage_files(repo_path: String, paths: Vec<String>) -> Result<(), String> {
+pub async fn stage_files(repo_path: String, paths: Vec<String>) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    run_git_for_paths(&repo_path, &["add", "-A"], &paths)
+    run_blocking(move || run_git_for_paths(&repo_path, &["add", "-A"], &paths)).await?
 }
 
 #[tauri::command]
-pub fn unstage_files(repo_path: String, paths: Vec<String>) -> Result<(), String> {
-    for chunk in crate::git_runner::chunk_paths(&paths) {
-        let mut reset_args = vec!["reset", "HEAD", "--"];
-        reset_args.extend_from_slice(&chunk);
-        if run_git(&repo_path, &reset_args).is_err() {
-            let mut rm_args = vec!["rm", "--cached", "-r", "--"];
-            rm_args.extend_from_slice(&chunk);
-            run_git(&repo_path, &rm_args)?;
+pub async fn unstage_files(repo_path: String, paths: Vec<String>) -> Result<(), String> {
+    run_blocking(move || {
+        for chunk in crate::git_runner::chunk_paths(&paths) {
+            let mut reset_args = vec!["reset", "HEAD", "--"];
+            reset_args.extend_from_slice(&chunk);
+            if run_git(&repo_path, &reset_args).is_err() {
+                let mut rm_args = vec!["rm", "--cached", "-r", "--"];
+                rm_args.extend_from_slice(&chunk);
+                run_git(&repo_path, &rm_args)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn discard_files(
+pub async fn discard_files(
     repo_path: String,
     paths: Vec<String>,
     untracked_paths: Vec<String>,
 ) -> Result<(), String> {
-    for chunk in crate::git_runner::chunk_paths(&paths) {
-        let mut co_args = vec!["checkout", "HEAD", "--"];
-        co_args.extend_from_slice(&chunk);
-        if run_git(&repo_path, &co_args).is_err() {
-            let mut restore_args = vec!["restore", "--staged", "--worktree", "--"];
-            restore_args.extend_from_slice(&chunk);
-            run_git(&repo_path, &restore_args)?;
+    run_blocking(move || {
+        for chunk in crate::git_runner::chunk_paths(&paths) {
+            let mut co_args = vec!["checkout", "HEAD", "--"];
+            co_args.extend_from_slice(&chunk);
+            if run_git(&repo_path, &co_args).is_err() {
+                let mut restore_args = vec!["restore", "--staged", "--worktree", "--"];
+                restore_args.extend_from_slice(&chunk);
+                run_git(&repo_path, &restore_args)?;
+            }
         }
-    }
-    if !untracked_paths.is_empty() {
-        run_git_for_paths(&repo_path, &["clean", "-fd"], &untracked_paths)?;
-    }
-    Ok(())
+        if !untracked_paths.is_empty() {
+            run_git_for_paths(&repo_path, &["clean", "-fd"], &untracked_paths)?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 fn validate_new_branch_name(repo_path: &str, new_branch_name: Option<&str>) -> Result<Option<String>, String> {
@@ -1358,64 +1635,67 @@ fn commit_across_repos_sync(
     }
 
     let clean_branch = validate_new_branch_name(&active[0].repo_path, new_branch_name.as_deref())?;
-    let mut results = Vec::with_capacity(active.len());
+    let results = git_pool().install(|| {
+        active
+            .into_par_iter()
+            .map(|target| {
+                let step: Result<(String, String), String> = (|| {
+                    if let Some(ref b) = clean_branch {
+                        checkout_branch_sync(
+                            target.repo_path.clone(),
+                            b.clone(),
+                            Some(CheckoutBranchOptions {
+                                create_new: true,
+                                is_remote: false,
+                            }),
+                        )?;
+                    }
+                    run_git_for_paths(&target.repo_path, &["add", "-A"], &target.paths)?;
+                    let total_chars: usize = target.paths.iter().map(|p| p.len() + 3).sum();
+                    if total_chars > MAX_PATH_ARGS_CHARS {
+                        let nul_paths = target.paths.join("\0");
+                        run_git_with_input(
+                            &target.repo_path,
+                            &["commit", "-m", &trimmed, "--pathspec-from-file=-", "--pathspec-file-nul"],
+                            nul_paths.as_bytes(),
+                        )?;
+                    } else {
+                        let mut args = vec!["commit", "-m", &trimmed, "--"];
+                        for p in &target.paths {
+                            args.push(p.as_str());
+                        }
+                        run_git(&target.repo_path, &args)?;
+                    }
+                    let sha = run_git(&target.repo_path, &["rev-parse", "--short", "HEAD"])?
+                        .trim()
+                        .to_string();
+                    let branch = run_git(&target.repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?
+                        .trim()
+                        .to_string();
+                    Ok((sha, branch))
+                })();
 
-    for target in active {
-        let step: Result<(String, String), String> = (|| {
-            if let Some(ref b) = clean_branch {
-                checkout_branch_sync(
-                    target.repo_path.clone(),
-                    b.clone(),
-                    Some(CheckoutBranchOptions {
-                        create_new: true,
-                        is_remote: false,
-                    }),
-                )?;
-            }
-            run_git_for_paths(&target.repo_path, &["add", "-A"], &target.paths)?;
-            let total_chars: usize = target.paths.iter().map(|p| p.len() + 3).sum();
-            if total_chars > MAX_PATH_ARGS_CHARS {
-                let nul_paths = target.paths.join("\0");
-                run_git_with_input(
-                    &target.repo_path,
-                    &["commit", "-m", &trimmed, "--pathspec-from-file=-", "--pathspec-file-nul"],
-                    nul_paths.as_bytes(),
-                )?;
-            } else {
-                let mut args = vec!["commit", "-m", &trimmed, "--"];
-                for p in &target.paths {
-                    args.push(p.as_str());
+                match step {
+                    Ok((sha, branch)) => CommitResultItem {
+                        repo_path: target.repo_path,
+                        repo_name: target.repo_name,
+                        ok: true,
+                        sha: Some(sha),
+                        branch: Some(branch),
+                        error: None,
+                    },
+                    Err(e) => CommitResultItem {
+                        repo_path: target.repo_path,
+                        repo_name: target.repo_name,
+                        ok: false,
+                        sha: None,
+                        branch: None,
+                        error: Some(e),
+                    },
                 }
-                run_git(&target.repo_path, &args)?;
-            }
-            let sha = run_git(&target.repo_path, &["rev-parse", "--short", "HEAD"])?
-                .trim()
-                .to_string();
-            let branch = run_git(&target.repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?
-                .trim()
-                .to_string();
-            Ok((sha, branch))
-        })();
-
-        match step {
-            Ok((sha, branch)) => results.push(CommitResultItem {
-                repo_path: target.repo_path,
-                repo_name: target.repo_name,
-                ok: true,
-                sha: Some(sha),
-                branch: Some(branch),
-                error: None,
-            }),
-            Err(e) => results.push(CommitResultItem {
-                repo_path: target.repo_path,
-                repo_name: target.repo_name,
-                ok: false,
-                sha: None,
-                branch: None,
-                error: Some(e),
-            }),
-        }
-    }
+            })
+            .collect()
+    });
     Ok(results)
 }
 
@@ -1442,67 +1722,82 @@ fn commit_staged_across_repos_sync(
     }
 
     let clean_branch = validate_new_branch_name(&targets[0].repo_path, new_branch_name.as_deref())?;
-    let mut results = Vec::with_capacity(targets.len());
+    let results = git_pool().install(|| {
+        targets
+            .into_par_iter()
+            .map(|target| {
+                let step: Result<(String, String), String> = (|| {
+                    if let Some(ref b) = clean_branch {
+                        checkout_branch_sync(
+                            target.repo_path.clone(),
+                            b.clone(),
+                            Some(CheckoutBranchOptions {
+                                create_new: true,
+                                is_remote: false,
+                            }),
+                        )?;
+                    }
+                    run_git(&target.repo_path, &["commit", "-m", &trimmed])?;
+                    let sha = run_git(&target.repo_path, &["rev-parse", "--short", "HEAD"])?
+                        .trim()
+                        .to_string();
+                    let branch = run_git(&target.repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?
+                        .trim()
+                        .to_string();
+                    Ok((sha, branch))
+                })();
 
-    for target in targets {
-        let step: Result<(String, String), String> = (|| {
-            if let Some(ref b) = clean_branch {
-                checkout_branch_sync(
-                    target.repo_path.clone(),
-                    b.clone(),
-                    Some(CheckoutBranchOptions {
-                        create_new: true,
-                        is_remote: false,
-                    }),
-                )?;
-            }
-            run_git(&target.repo_path, &["commit", "-m", &trimmed])?;
-            let sha = run_git(&target.repo_path, &["rev-parse", "--short", "HEAD"])?
-                .trim()
-                .to_string();
-            let branch = run_git(&target.repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?
-                .trim()
-                .to_string();
-            Ok((sha, branch))
-        })();
-
-        match step {
-            Ok((sha, branch)) => results.push(CommitResultItem {
-                repo_path: target.repo_path,
-                repo_name: target.repo_name,
-                ok: true,
-                sha: Some(sha),
-                branch: Some(branch),
-                error: None,
-            }),
-            Err(e) => results.push(CommitResultItem {
-                repo_path: target.repo_path,
-                repo_name: target.repo_name,
-                ok: false,
-                sha: None,
-                branch: None,
-                error: Some(e),
-            }),
-        }
-    }
+                match step {
+                    Ok((sha, branch)) => CommitResultItem {
+                        repo_path: target.repo_path,
+                        repo_name: target.repo_name,
+                        ok: true,
+                        sha: Some(sha),
+                        branch: Some(branch),
+                        error: None,
+                    },
+                    Err(e) => CommitResultItem {
+                        repo_path: target.repo_path,
+                        repo_name: target.repo_name,
+                        ok: false,
+                        sha: None,
+                        branch: None,
+                        error: Some(e),
+                    },
+                }
+            })
+            .collect()
+    });
     Ok(results)
 }
 
 #[tauri::command]
-pub fn stage_all(repo_path: String) -> Result<(), String> {
-    run_git(&repo_path, &["add", "-A"]).map(|_| ())
+pub async fn stage_all(repo_path: String) -> Result<(), String> {
+    run_blocking(move || run_git(&repo_path, &["add", "-A"]).map(|_| ())).await?
 }
 
 #[tauri::command]
-pub fn unstage_all(repo_path: String) -> Result<(), String> {
-    if run_git(&repo_path, &["reset", "HEAD"]).is_err() {
-        run_git(&repo_path, &["rm", "--cached", "-r", "."])?;
-    }
-    Ok(())
+pub async fn unstage_all(repo_path: String) -> Result<(), String> {
+    run_blocking(move || {
+        if run_git(&repo_path, &["reset", "HEAD"]).is_err() {
+            run_git(&repo_path, &["rm", "--cached", "-r", "."])?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn ignore_pattern(
+pub async fn ignore_pattern(
+    repo_path: String,
+    pattern: String,
+    target: String,
+    untrack_paths: Option<Vec<String>>,
+) -> Result<IgnoreFileResult, String> {
+    run_blocking(move || ignore_pattern_sync(repo_path, pattern, target, untrack_paths)).await?
+}
+
+fn ignore_pattern_sync(
     repo_path: String,
     pattern: String,
     target: String,
@@ -1579,25 +1874,35 @@ pub fn ignore_pattern(
 }
 
 #[tauri::command]
-pub fn set_skip_worktree(repo_path: String, paths: Vec<String>, skip: bool) -> Result<(), String> {
+pub async fn set_skip_worktree(
+    repo_path: String,
+    paths: Vec<String>,
+    skip: bool,
+) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    let flag = if skip {
-        "--skip-worktree"
-    } else {
-        "--no-skip-worktree"
-    };
-    run_git_for_paths(&repo_path, &["update-index", flag], &paths)
+    run_blocking(move || {
+        let flag = if skip {
+            "--skip-worktree"
+        } else {
+            "--no-skip-worktree"
+        };
+        run_git_for_paths(&repo_path, &["update-index", flag], &paths)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn get_skip_worktree_files(repo_path: String) -> Result<Vec<String>, String> {
-    let raw = run_git(&repo_path, &["ls-files", "-v"])?;
-    Ok(raw
-        .lines()
-        .filter_map(|line| line.strip_prefix("S ").map(to_posix_path))
-        .collect())
+pub async fn get_skip_worktree_files(repo_path: String) -> Result<Vec<String>, String> {
+    run_blocking(move || {
+        let raw = run_git(&repo_path, &["ls-files", "-v"])?;
+        Ok(raw
+            .lines()
+            .filter_map(|line| line.strip_prefix("S ").map(to_posix_path))
+            .collect())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -2304,81 +2609,95 @@ fn checkout_branch_across_repos_sync(
 }
 
 #[tauri::command]
-pub fn delete_local_branch(
+pub async fn delete_local_branch(
     repo_path: String,
     branch_name: String,
     force: Option<bool>,
 ) -> Result<(), String> {
-    let clean = branch_name.trim().to_string();
-    if clean.is_empty() {
-        return Err("Branch name cannot be empty.".to_string());
-    }
-    assert_safe_ref(&clean, "branch name")?;
-    let flag = if force.unwrap_or(false) { "-D" } else { "-d" };
-    run_git(&repo_path, &["branch", flag, &clean]).map(|_| ())
+    run_blocking(move || {
+        let clean = branch_name.trim().to_string();
+        if clean.is_empty() {
+            return Err("Branch name cannot be empty.".to_string());
+        }
+        assert_safe_ref(&clean, "branch name")?;
+        let flag = if force.unwrap_or(false) { "-D" } else { "-d" };
+        run_git(&repo_path, &["branch", flag, &clean]).map(|_| ())
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn cherry_pick_commits(
+pub async fn cherry_pick_commits(
     repo_path: String,
     shas: Vec<String>,
     no_commit: Option<bool>,
 ) -> CherryPickResult {
-    if shas.is_empty() {
-        return CherryPickResult {
-            ok: false,
-            summary: "No commits selected".to_string(),
-            error: Some("No commits selected.".to_string()),
-        };
-    }
-    let no_c = no_commit.unwrap_or(false);
-    let mut args = vec!["cherry-pick".to_string()];
-    if no_c {
-        args.push("-n".to_string());
-    }
-    for s in &shas {
-        match assert_safe_ref(s, "commit") {
-            Ok(clean) => args.push(clean),
-            Err(e) => {
-                return CherryPickResult {
-                    ok: false,
-                    summary: "Cherry-pick failed".to_string(),
-                    error: Some(e),
-                };
+    run_blocking(move || {
+        if shas.is_empty() {
+            return CherryPickResult {
+                ok: false,
+                summary: "No commits selected".to_string(),
+                error: Some("No commits selected.".to_string()),
+            };
+        }
+        let no_c = no_commit.unwrap_or(false);
+        let mut args = vec!["cherry-pick".to_string()];
+        if no_c {
+            args.push("-n".to_string());
+        }
+        for s in &shas {
+            match assert_safe_ref(s, "commit") {
+                Ok(clean) => args.push(clean),
+                Err(e) => {
+                    return CherryPickResult {
+                        ok: false,
+                        summary: "Cherry-pick failed".to_string(),
+                        error: Some(e),
+                    };
+                }
             }
         }
-    }
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    match run_git(&repo_path, &arg_refs) {
-        Ok(_) => CherryPickResult {
-            ok: true,
-            summary: if no_c {
-                format!("Applied {} commit(s) to working tree (not committed)", shas.len())
-            } else {
-                format!("Cherry-picked {} commit(s) onto current branch", shas.len())
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run_git(&repo_path, &arg_refs) {
+            Ok(_) => CherryPickResult {
+                ok: true,
+                summary: if no_c {
+                    format!("Applied {} commit(s) to working tree (not committed)", shas.len())
+                } else {
+                    format!("Cherry-picked {} commit(s) onto current branch", shas.len())
+                },
+                error: None,
             },
-            error: None,
-        },
-        Err(e) => CherryPickResult {
-            ok: false,
-            summary: "Cherry-pick failed".to_string(),
-            error: Some(e),
-        },
-    }
+            Err(e) => CherryPickResult {
+                ok: false,
+                summary: "Cherry-pick failed".to_string(),
+                error: Some(e),
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| CherryPickResult {
+        ok: false,
+        summary: "Cherry-pick failed".to_string(),
+        error: Some(e),
+    })
 }
 
 #[tauri::command]
-pub fn checkout_file_from_ref(
+pub async fn checkout_file_from_ref(
     repo_path: String,
     git_ref: String,
     file_path: String,
 ) -> Result<(), String> {
-    let safe_ref = assert_safe_ref(&git_ref, "ref")?;
-    run_git(&repo_path, &["checkout", &safe_ref, "--", &file_path]).map(|_| ())
+    run_blocking(move || {
+        let safe_ref = assert_safe_ref(&git_ref, "ref")?;
+        run_git(&repo_path, &["checkout", &safe_ref, "--", &file_path]).map(|_| ())
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn checkout_files_from_ref(
+pub async fn checkout_files_from_ref(
     repo_path: String,
     git_ref: String,
     file_paths: Vec<String>,
@@ -2386,8 +2705,11 @@ pub fn checkout_files_from_ref(
     if file_paths.is_empty() {
         return Ok(());
     }
-    let safe_ref = assert_safe_ref(&git_ref, "ref")?;
-    run_git_for_paths(&repo_path, &["checkout", &safe_ref], &file_paths)
+    run_blocking(move || {
+        let safe_ref = assert_safe_ref(&git_ref, "ref")?;
+        run_git_for_paths(&repo_path, &["checkout", &safe_ref], &file_paths)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -2422,111 +2744,99 @@ fn compare_branches_sync(
     };
 
     let commit_range = format!("{}..{}", base_ref, clean_target);
-    let commits_on_target = get_repo_commits_sync(repo.clone(), Some(80), Some(commit_range));
-
     let mode_str = mode.as_deref().unwrap_or("direct");
     let mut direct_changed: Option<HashSet<String>> = None;
 
-    let (name_status_raw, numstat_raw) = if mode_str == "direct" {
-        (
-            run_git(
-                &repo.path,
-                &["diff", "--name-status", "-M", "-z", &base_ref, &clean_target, "--"],
+    let (commits_on_target, mut changed_files) = if mode_str == "direct" {
+        git_pool().install(|| {
+            rayon::join(
+                || get_repo_commits_sync(repo.clone(), Some(80), Some(commit_range)),
+                || {
+                    let combined = run_git(
+                        &repo.path,
+                        &[
+                            "diff",
+                            "--raw",
+                            "--numstat",
+                            "-M",
+                            "-z",
+                            &base_ref,
+                            &clean_target,
+                            "--",
+                        ],
+                    )
+                    .unwrap_or_default();
+                    parse_raw_and_numstat_z(&combined)
+                },
             )
-            .unwrap_or_default(),
-            run_git(
-                &repo.path,
-                &["diff", "--numstat", "-M", "-z", &base_ref, &clean_target, "--"],
-            )
-            .unwrap_or_default(),
-        )
+        })
     } else {
         let triple = format!("{}...{}", base_ref, clean_target);
-        if let Ok(ns) = run_git(
-            &repo.path,
-            &["diff", "--name-status", "-M", "-z", &triple, "--"],
-        ) {
-            let num = run_git(&repo.path, &["diff", "--numstat", "-M", "-z", &triple, "--"])
+        let (commits, (diff_res, direct_names)) = git_pool().install(|| {
+            rayon::join(
+                || get_repo_commits_sync(repo.clone(), Some(80), Some(commit_range)),
+                || {
+                    rayon::join(
+                        || {
+                            run_git(
+                                &repo.path,
+                                &["diff", "--raw", "--numstat", "-M", "-z", &triple, "--"],
+                            )
+                        },
+                        || {
+                            run_git(
+                                &repo.path,
+                                &["diff", "--name-only", "-z", &base_ref, &clean_target, "--"],
+                            )
+                            .unwrap_or_default()
+                        },
+                    )
+                },
+            )
+        });
+        let files = match diff_res {
+            Ok(combined) => {
+                direct_changed = Some(
+                    direct_names
+                        .split('\0')
+                        .filter(|s| !s.is_empty())
+                        .map(to_posix_path)
+                        .collect(),
+                );
+                parse_raw_and_numstat_z(&combined)
+            }
+            Err(_) => {
+                let fallback = run_git(
+                    &repo.path,
+                    &[
+                        "diff",
+                        "--raw",
+                        "--numstat",
+                        "-M",
+                        "-z",
+                        &base_ref,
+                        &clean_target,
+                        "--",
+                    ],
+                )
                 .unwrap_or_default();
-            let direct_names = run_git(
-                &repo.path,
-                &["diff", "--name-only", "-z", &base_ref, &clean_target, "--"],
-            )
-            .unwrap_or_default();
-            direct_changed = Some(
-                direct_names
-                    .split('\0')
-                    .filter(|s| !s.is_empty())
-                    .map(to_posix_path)
-                    .collect(),
-            );
-            (ns, num)
-        } else {
-            (
-                run_git(
-                    &repo.path,
-                    &["diff", "--name-status", "-M", "-z", &base_ref, &clean_target, "--"],
-                )
-                .unwrap_or_default(),
-                run_git(
-                    &repo.path,
-                    &["diff", "--numstat", "-M", "-z", &base_ref, &clean_target, "--"],
-                )
-                .unwrap_or_default(),
-            )
-        }
+                parse_raw_and_numstat_z(&fallback)
+            }
+        };
+        (commits, files)
     };
 
-    let stat_map = parse_numstat_map(&numstat_raw);
-    let mut changed_files = Vec::new();
-    let tokens: Vec<&str> = name_status_raw.split('\0').collect();
-    let mut i = 0;
-    while i < tokens.len() {
-        let status_tok = tokens[i];
-        i += 1;
-        if status_tok.is_empty() {
-            continue;
-        }
-        let code = status_tok.chars().next().unwrap_or('M');
-        if code == 'R' || code == 'C' {
-            let old_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
-            let new_p = to_posix_path(tokens.get(i + 1).copied().unwrap_or(""));
-            i += 2;
-            if !new_p.is_empty() {
-                let (additions, deletions) = stat_map.get(&new_p).copied().unwrap_or((None, None));
-                let matches_base = direct_changed.as_ref().map(|set| {
-                    !(set.contains(&new_p) || (!old_p.is_empty() && set.contains(&old_p)))
-                });
-                changed_files.push(CommitFileChange {
-                    path: new_p,
-                    old_path: Some(old_p),
-                    status: map_status_code(code),
-                    additions,
-                    deletions,
-                    matches_base,
-                });
-            }
-        } else {
-            let file_p = to_posix_path(tokens.get(i).copied().unwrap_or(""));
-            i += 1;
-            if !file_p.is_empty() {
-                let (additions, deletions) = stat_map.get(&file_p).copied().unwrap_or((None, None));
-                let matches_base = direct_changed
-                    .as_ref()
-                    .map(|set| !set.contains(&file_p));
-                changed_files.push(CommitFileChange {
-                    path: file_p,
-                    old_path: None,
-                    status: map_status_code(code),
-                    additions,
-                    deletions,
-                    matches_base,
-                });
-            }
+    if let Some(ref set) = direct_changed {
+        for f in &mut changed_files {
+            let matches = if let Some(ref old_p) = f.old_path {
+                !(set.contains(&f.path) || (!old_p.is_empty() && set.contains(old_p)))
+            } else {
+                !set.contains(&f.path)
+            };
+            f.matches_base = Some(matches);
         }
     }
 
-    changed_files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(BranchCompareResult {
         current_branch: if clean_base.is_empty() {
             repo.branch
@@ -2688,11 +2998,96 @@ fn get_repo_details_sync(repo_path: String) -> Result<RepoDetails, String> {
             .to_string()
     };
 
-    let top_level_raw = line(&["rev-parse", "--show-toplevel"]);
-    let git_dir_raw = line(&["rev-parse", "--absolute-git-dir"]);
-    let common_dir_raw = line(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let is_bare_raw = line(&["rev-parse", "--is-bare-repository"]);
-    let branch_raw = line(&["rev-parse", "--abbrev-ref", "HEAD"]);
+    let mut rev_parse_res = None;
+    let mut upstream_raw = String::new();
+    let mut default_branch_raw = String::new();
+    let mut head_raw = String::new();
+    let mut remote_v_raw = String::new();
+    let mut all_refs_raw = String::new();
+    let mut stash_list_raw = String::new();
+    let mut worktrees_raw = String::new();
+    let mut objects_raw = String::new();
+    let mut author_res: Result<String, String> = Err(String::new());
+    let mut committer_res: Result<String, String> = Err(String::new());
+    let mut cfg_out = String::new();
+
+    git_pool().install(|| {
+        std::thread::scope(|s| {
+            // Run --show-toplevel separately so bare repos (where it exits 128) still preserve git-dir info.
+            let h_git_dirs = s.spawn(|| {
+                let out = run_git(
+                    &repo_path,
+                    &[
+                        "rev-parse",
+                        "--absolute-git-dir",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                        "--is-bare-repository",
+                    ],
+                )
+                .unwrap_or_default();
+                let lines: Vec<String> = out.lines().map(|l| l.trim().to_string()).collect();
+                (
+                    lines.first().cloned().unwrap_or_default(),
+                    lines.get(1).cloned().unwrap_or_default(),
+                    lines.get(2).cloned().unwrap_or_default(),
+                )
+            });
+            let h_top = s.spawn(|| line(&["rev-parse", "--show-toplevel"]));
+            let h_branch = s.spawn(|| {
+                run_git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+                    .map(|out| out.trim().to_string())
+                    .unwrap_or_else(|_| line(&["symbolic-ref", "--short", "HEAD"]))
+            });
+            let h_up = s.spawn(|| line(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]));
+            let h_def = s.spawn(|| line(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]));
+            let h_head = s.spawn(|| line(&["log", "-1", "--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%s"]));
+            let h_rem = s.spawn(|| line(&["remote", "-v"]));
+            let h_refs = s.spawn(|| {
+                line(&[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ])
+            });
+            let h_stash = s.spawn(|| line(&["stash", "list"]));
+            let h_wt = s.spawn(|| line(&["worktree", "list", "--porcelain"]));
+            let h_obj = s.spawn(|| line(&["count-objects", "-v"]));
+            let h_auth = s.spawn(|| run_git(&repo_path, &["var", "GIT_AUTHOR_IDENT"]));
+            let h_comm = s.spawn(|| run_git(&repo_path, &["var", "GIT_COMMITTER_IDENT"]));
+            let h_cfg = s.spawn(|| {
+                run_git(&repo_path, &["config", "--show-origin", "-z", "--list"])
+                    .unwrap_or_default()
+            });
+
+            let (git_dir_raw, common_dir_raw, is_bare_raw) = h_git_dirs.join().unwrap_or_default();
+            let top_level_raw = h_top.join().unwrap_or_default();
+            let branch_raw = h_branch.join().unwrap_or_default();
+            rev_parse_res = Some((
+                top_level_raw,
+                git_dir_raw,
+                common_dir_raw,
+                is_bare_raw,
+                branch_raw,
+            ));
+            upstream_raw = h_up.join().unwrap_or_default();
+            default_branch_raw = h_def.join().unwrap_or_default();
+            head_raw = h_head.join().unwrap_or_default();
+            remote_v_raw = h_rem.join().unwrap_or_default();
+            all_refs_raw = h_refs.join().unwrap_or_default();
+            stash_list_raw = h_stash.join().unwrap_or_default();
+            worktrees_raw = h_wt.join().unwrap_or_default();
+            objects_raw = h_obj.join().unwrap_or_default();
+            author_res = h_auth.join().unwrap_or_else(|_| Err(String::new()));
+            committer_res = h_comm.join().unwrap_or_else(|_| Err(String::new()));
+            cfg_out = h_cfg.join().unwrap_or_default();
+        });
+    });
+
+    let (top_level_raw, git_dir_raw, common_dir_raw, is_bare_raw, branch_raw) =
+        rev_parse_res.unwrap_or_default();
 
     let git_dir = if git_dir_raw.is_empty() {
         Path::new(&repo_path)
@@ -2708,16 +3103,18 @@ fn get_repo_details_sync(repo_path: String) -> Result<RepoDetails, String> {
         common_dir_raw
     };
 
-    let upstream_raw = line(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-    let default_branch_raw = line(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-    let head_raw = line(&["log", "-1", "--format=%H%x1f%an%x1f%ae%x1f%aI%x1f%s"]);
-    let remote_v_raw = line(&["remote", "-v"]);
-    let local_refs = line(&["for-each-ref", "--format=x", "refs/heads"]);
-    let remote_refs = line(&["for-each-ref", "--format=%(refname)", "refs/remotes"]);
-    let tag_refs = line(&["for-each-ref", "--format=x", "refs/tags"]);
-    let stash_list_raw = line(&["stash", "list"]);
-    let worktrees_raw = line(&["worktree", "list", "--porcelain"]);
-    let objects_raw = line(&["count-objects", "-v"]);
+    let mut local_branch_count = 0usize;
+    let mut remote_branch_count = 0usize;
+    let mut tag_count = 0usize;
+    for r in all_refs_raw.lines() {
+        if r.starts_with("refs/heads/") {
+            local_branch_count += 1;
+        } else if r.starts_with("refs/remotes/") && !r.ends_with("/HEAD") {
+            remote_branch_count += 1;
+        } else if r.starts_with("refs/tags/") {
+            tag_count += 1;
+        }
+    }
 
     let strip_ident_date = |res: Result<String, String>| -> Option<String> {
         res.ok().map(|s| {
@@ -2734,12 +3131,9 @@ fn get_repo_details_sync(repo_path: String) -> Result<RepoDetails, String> {
         })
     };
 
-    let author_res = run_git(&repo_path, &["var", "GIT_AUTHOR_IDENT"]);
-    let committer_res = run_git(&repo_path, &["var", "GIT_COMMITTER_IDENT"]);
     let ident_err = author_res.is_err() || committer_res.is_err();
 
     // Parse config
-    let cfg_out = run_git(&repo_path, &["config", "--show-origin", "-z", "--list"]).unwrap_or_default();
     let cfg_parts: Vec<&str> = cfg_out.split('\0').collect();
     let mut by_key: HashMap<String, RepoConfigEntry> = HashMap::new();
     let mut i = 0;
@@ -2930,24 +3324,9 @@ fn get_repo_details_sync(repo_path: String) -> Result<RepoDetails, String> {
             None
         },
         counts: RepoCounts {
-            local_branches: if local_refs.is_empty() {
-                0
-            } else {
-                local_refs.lines().count()
-            },
-            remote_branches: if remote_refs.is_empty() {
-                0
-            } else {
-                remote_refs
-                    .lines()
-                    .filter(|r| !r.ends_with("/HEAD"))
-                    .count()
-            },
-            tags: if tag_refs.is_empty() {
-                0
-            } else {
-                tag_refs.lines().count()
-            },
+            local_branches: local_branch_count,
+            remote_branches: remote_branch_count,
+            tags: tag_count,
             stashes: if stash_list_raw.is_empty() {
                 0
             } else {
@@ -3021,5 +3400,132 @@ mod tests {
         let (branch, _, _, _, head, _) = parse_porcelain_v2_z("repo", detached);
         assert_eq!(branch, "HEAD (detached)");
         assert_eq!(head, "deadbeef");
+    }
+
+    #[test]
+    fn parses_combined_raw_and_numstat_with_renames_and_binary() {
+        let combined = concat!(
+            ":100644 100644 aaa bbb M\0src/main.rs\0",
+            ":000000 100644 000 ccc A\0assets/logo.png\0",
+            ":100644 100644 ddd eee R100\0old name.txt\0new name.txt\0",
+            "5\t2\tsrc/main.rs\0",
+            "-\t-\tassets/logo.png\0",
+            "3\t1\t\0old name.txt\0new name.txt\0"
+        );
+        let parsed = parse_raw_and_numstat_z(combined);
+        assert_eq!(parsed.len(), 3);
+
+        assert_eq!(parsed[0].path, "assets/logo.png");
+        assert_eq!(parsed[0].status, "A");
+        assert_eq!(parsed[0].additions, None);
+        assert_eq!(parsed[0].deletions, None);
+
+        assert_eq!(parsed[1].path, "new name.txt");
+        assert_eq!(parsed[1].old_path.as_deref(), Some("old name.txt"));
+        assert_eq!(parsed[1].status, "R");
+        assert_eq!(parsed[1].additions, Some(3));
+        assert_eq!(parsed[1].deletions, Some(1));
+
+        assert_eq!(parsed[2].path, "src/main.rs");
+        assert_eq!(parsed[2].status, "M");
+        assert_eq!(parsed[2].additions, Some(5));
+        assert_eq!(parsed[2].deletions, Some(2));
+    }
+
+    #[test]
+    fn formats_untracked_file_diffs_in_rust() {
+        let dir = std::env::temp_dir().join(format!("gitsangam-diff-test-{}", now_ms()));
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let root = dir.to_string_lossy().to_string();
+
+        fs::write(dir.join("hello.txt"), "line1\nline2\n").unwrap();
+        let p1 = format_untracked_file_diff(&root, "hello.txt", 1024 * 1024).unwrap();
+        assert!(p1.contains("@@ -0,0 +1,2 @@\n+line1\n+line2\n"));
+        assert!(!p1.contains("No newline at end of file"));
+
+        fs::write(dir.join("nonl.txt"), "only").unwrap();
+        let p2 = format_untracked_file_diff(&root, "nonl.txt", 1024 * 1024).unwrap();
+        assert!(p2.contains("@@ -0,0 +1,1 @@\n+only\n\\ No newline at end of file\n"));
+
+        fs::write(dir.join("empty.txt"), "").unwrap();
+        let p3 = format_untracked_file_diff(&root, "empty.txt", 1024 * 1024).unwrap();
+        assert!(p3.contains("+++ b/empty.txt\n"));
+        assert!(!p3.contains("@@"));
+
+        fs::write(dir.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        let p4 = format_untracked_file_diff(&root, "bin.dat", 1024 * 1024).unwrap();
+        assert!(p4.contains("Binary files /dev/null and b/bin.dat differ"));
+
+        fs::write(dir.join("bom.txt"), b"\xef\xbb\xbfhello\n").unwrap();
+        let p5 = format_untracked_file_diff(&root, "bom.txt", 1024 * 1024).unwrap();
+        assert!(p5.contains("+\u{feff}hello\n"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classifies_watch_event_paths_and_ignores_noisy_git_files() {
+        let matchers = vec![
+            (
+                normalize_watch_path("D:/ws/repo/sub"),
+                "D:\\ws\\repo\\sub".to_string(),
+            ),
+            (
+                normalize_watch_path("D:/ws/repo"),
+                "D:\\ws\\repo".to_string(),
+            ),
+            (
+                normalize_watch_path("D:/code/bin/project"),
+                "D:\\code\\bin\\project".to_string(),
+            ),
+            (
+                normalize_watch_path("D:/ws/\u{0130}repo"),
+                "D:\\ws\\\u{0130}repo".to_string(),
+            ),
+        ];
+
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\repo\\src\\a.ts"), &matchers).as_deref(),
+            Some("D:\\ws\\repo")
+        );
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\repo\\sub\\file.rs"), &matchers).as_deref(),
+            Some("D:\\ws\\repo\\sub")
+        );
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\HEAD"), &matchers).as_deref(),
+            Some("D:\\ws\\repo")
+        );
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\refs\\heads\\main"), &matchers).as_deref(),
+            Some("D:\\ws\\repo")
+        );
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\index"), &matchers).as_deref(),
+            Some("D:\\ws\\repo")
+        );
+        assert!(classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\index.lock"), &matchers).is_none());
+        assert!(classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\objects\\ab\\cdef"), &matchers).is_none());
+        assert!(classify_watch_event_path(Path::new("D:\\ws\\repo\\.git\\refs\\heads\\main.lock"), &matchers).is_none());
+        assert!(classify_watch_event_path(Path::new("D:\\ws\\repo\\node_modules\\pkg\\index.js"), &matchers).is_none());
+
+        // Repo under a parent folder matching SKIP_DIRS must still receive events, while its own dist/ is ignored.
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\code\\bin\\project\\src\\a.ts"), &matchers).as_deref(),
+            Some("D:\\code\\bin\\project")
+        );
+        assert!(
+            classify_watch_event_path(Path::new("D:\\code\\bin\\project\\dist\\out.js"), &matchers).is_none()
+        );
+
+        // Unicode paths whose lowercasing changes UTF-8 byte length (İ -> i + U+0307) must not panic.
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\\u{0130}repo\\.git\\HEAD"), &matchers).as_deref(),
+            Some("D:\\ws\\\u{0130}repo")
+        );
+        assert_eq!(
+            classify_watch_event_path(Path::new("D:\\ws\\\u{0130}repo\\src\\a.ts"), &matchers).as_deref(),
+            Some("D:\\ws\\\u{0130}repo")
+        );
     }
 }

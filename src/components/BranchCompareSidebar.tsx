@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ContextMenu } from './ContextMenu';
 import {
   Check,
@@ -66,7 +66,7 @@ type CompareSubTab = 'files' | 'commits';
 type DiffScope = 'direct' | 'target-only';
 type FileSelectionFilter = 'all' | 'diff' | 'same' | 'selected';
 
-export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
+export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.memo(({
   repos,
   initialRepoId,
   initialBaseBranch,
@@ -100,6 +100,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
   );
   const [loading, setLoading] = useState(false);
   const [fileSearch, setFileSearch] = useState('');
+  const deferredFileSearch = useDeferredValue(fileSearch);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
 
   const [checkedFiles, setCheckedFiles] = useState<Set<string>>(new Set());
@@ -152,9 +153,14 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
     () => repos.find((r) => r.id === selectedRepoId) ?? repos[0] ?? null,
     [repos, selectedRepoId]
   );
+  const selectedRepoIdVal = selectedRepo?.id ?? '';
+  const selectedRepoName = selectedRepo?.name ?? '';
+  const selectedRepoPath = selectedRepo?.path ?? '';
+  const selectedRepoBranch = selectedRepo?.branch ?? '';
+  const selectedRepoHeadSha = selectedRepo?.headSha ?? '';
 
   useEffect(() => {
-    if (!selectedRepo) {
+    if (!selectedRepoPath) {
       setBranches(null);
       return;
     }
@@ -162,7 +168,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
     setCheckedShas(new Set());
     setCheckedFiles(new Set());
     setReviewedFiles(new Set());
-    void window.gitViewer.getRepoBranches(selectedRepo.path).then((res) => {
+    void window.gitViewer.getRepoBranches(selectedRepoPath).then((res) => {
       if (cancelled) return;
       setBranches(res);
       setTargetBranch((prev) => {
@@ -180,10 +186,10 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedRepo?.path]);
+  }, [selectedRepoPath]);
 
   const loadComparison = useCallback(async () => {
-    if (!selectedRepo || !targetBranch) {
+    if (!selectedRepoIdVal || !selectedRepoPath || !targetBranch) {
       setCompareData(null);
       return;
     }
@@ -191,10 +197,10 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
     try {
       const res = await window.gitViewer.compareBranches(
         {
-          id: selectedRepo.id,
-          name: selectedRepo.name,
-          path: selectedRepo.path,
-          branch: selectedRepo.branch
+          id: selectedRepoIdVal,
+          name: selectedRepoName,
+          path: selectedRepoPath,
+          branch: selectedRepoBranch
         },
         targetBranch,
         diffScope,
@@ -206,14 +212,23 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
           getTreeDirKeys(
             res.changedFiles,
             (f) => f.path,
-            `bcmp:${selectedRepo.id}:${baseBranch || 'HEAD'}:${targetBranch}`
+            `bcmp:${selectedRepoIdVal}:${baseBranch || 'HEAD'}:${targetBranch}`
           )
         )
       );
     } finally {
       setLoading(false);
     }
-  }, [selectedRepo, baseBranch, targetBranch, diffScope]);
+  }, [
+    selectedRepoIdVal,
+    selectedRepoName,
+    selectedRepoPath,
+    selectedRepoBranch,
+    selectedRepoHeadSha,
+    baseBranch,
+    targetBranch,
+    diffScope
+  ]);
 
   useEffect(() => {
     void loadComparison();
@@ -232,7 +247,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
   }, [allFiles]);
 
   const filteredFiles = useMemo(() => {
-    const q = fileSearch.trim().toLowerCase();
+    const q = deferredFileSearch.trim().toLowerCase();
     return allFiles.filter((f) => {
       if (fileFilter === 'diff' && f.matchesBase) return false;
       if (fileFilter === 'same' && !f.matchesBase) return false;
@@ -244,40 +259,152 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
       }
       return true;
     });
-  }, [allFiles, fileSearch, fileFilter, checkedFiles]);
+  }, [allFiles, deferredFileSearch, fileFilter, checkedFiles]);
 
-  const toggleDir = (dirKey: string) => {
+  const toggleDir = useCallback((dirKey: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(dirKey)) next.delete(dirKey);
       else next.add(dirKey);
       return next;
     });
-  };
+  }, []);
 
-  const toggleFileCheck = (filePath: string) => {
+  const toggleFileCheck = useCallback((filePath: string) => {
     setCheckedFiles((prev) => {
       const next = new Set(prev);
       if (next.has(filePath)) next.delete(filePath);
       else next.add(filePath);
       return next;
     });
-  };
+  }, []);
 
-  const openFileDiff = (file: CommitFileChange) => {
-    if (!selectedRepo || !targetBranch) return;
-    setReviewedFiles((prev) => {
-      const next = new Set(prev);
-      next.add(file.path);
-      return next;
-    });
-    onSelectCompareFile(
-      selectedRepo,
-      targetBranch,
-      file,
-      baseBranch || undefined
-    );
-  };
+  const openFileDiff = useCallback(
+    (file: CommitFileChange) => {
+      if (!selectedRepo || !targetBranch) return;
+      setReviewedFiles((prev) => {
+        const next = new Set(prev);
+        next.add(file.path);
+        return next;
+      });
+      onSelectCompareFile(
+        selectedRepo,
+        targetBranch,
+        file,
+        baseBranch || undefined
+      );
+    },
+    [selectedRepo, targetBranch, baseBranch, onSelectCompareFile]
+  );
+
+  const selectedRepoIdKey = selectedRepo?.id ?? '';
+  const selectedRepoPathKey = selectedRepo?.path ?? '';
+  const getCompareFileKey = useCallback(
+    (f: CommitFileChange) => `${selectedRepoIdKey}:${targetBranch}:${f.path}`,
+    [selectedRepoIdKey, targetBranch]
+  );
+  const getCompareFilePath = useCallback((f: CommitFileChange) => f.path, []);
+  const handleCompareFileContextMenu = useCallback(
+    (e: React.MouseEvent, f: CommitFileChange) => {
+      if (!selectedRepo || !targetBranch) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setFileContextMenu({
+        x: e.clientX || rect.right,
+        y: e.clientY || rect.bottom,
+        repo: selectedRepo,
+        targetBranch,
+        file: f
+      });
+    },
+    [selectedRepo, targetBranch]
+  );
+  const renderCompareFilePrefix = useCallback(
+    (f: CommitFileChange) => {
+      const isChecked = checkedFiles.has(f.path);
+      return (
+        <span
+          className="checkbox-cell"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFileCheck(f.path);
+          }}
+          style={{
+            color: isChecked ? 'var(--accent)' : 'var(--text-muted)'
+          }}
+          title="Select/unselect file for focused review or Get"
+        >
+          {isChecked ? <CheckSquare size={14} /> : <Square size={14} />}
+        </span>
+      );
+    },
+    [checkedFiles, toggleFileCheck]
+  );
+  const renderCompareFileSuffix = useCallback(
+    (f: CommitFileChange) => (
+      <>
+        {reviewedFiles.has(f.path) && (
+          <span
+            title="Compared / reviewed in this session"
+            style={{
+              color: 'var(--status-a)',
+              display: 'inline-flex',
+              alignItems: 'center'
+            }}
+          >
+            <Check size={12} />
+          </span>
+        )}
+        {f.matchesBase ? (
+          <span
+            className="cmp-badge cmp-same"
+            title="Identical to Current/Base branch (already merged/applied)"
+          >
+            = Same
+          </span>
+        ) : (
+          <span
+            className="cmp-badge cmp-diff"
+            title="Currently differs from Current/Base branch"
+          >
+            ≠ Diff
+          </span>
+        )}
+        {f.additions !== null && f.additions > 0 && (
+          <span style={{ color: 'var(--status-a)', fontSize: 11 }}>
+            +{f.additions}
+          </span>
+        )}
+        {f.deletions !== null && f.deletions > 0 && (
+          <span style={{ color: 'var(--status-d)', fontSize: 11 }}>
+            -{f.deletions}
+          </span>
+        )}
+        <span className={`status-badge status-${f.status}`}>
+          {f.status}
+        </span>
+      </>
+    ),
+    [reviewedFiles]
+  );
+  const renderCompareFileActions = useCallback(
+    (f: CommitFileChange) => (
+      <button
+        type="button"
+        className="mini-btn row-action-icon"
+        title={`Checkout ${f.path} from ${targetBranch} into working tree`}
+        onClick={() => {
+          if (selectedRepoPathKey) {
+            void onGetFileFromRef(selectedRepoPathKey, targetBranch, f.path);
+          }
+        }}
+      >
+        <Download size={11} />
+      </button>
+    ),
+    [selectedRepoPathKey, targetBranch, onGetFileFromRef]
+  );
 
   const stepSelectedFile = (direction: 1 | -1) => {
     if (filteredFiles.length === 0) return;
@@ -710,8 +837,8 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
               <TreeOrListRenderer
                 items={filteredFiles}
                 viewMode={viewMode}
-                getKey={(f) => `${selectedRepo.id}:${targetBranch}:${f.path}`}
-                getPath={(f) => f.path}
+                getKey={getCompareFileKey}
+                getPath={getCompareFilePath}
                 selectedKey={
                   selectedCompareFile
                     ? `${selectedRepo.id}:${targetBranch}:${selectedCompareFile}`
@@ -720,101 +847,11 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
                 expandedDirs={expandedDirs}
                 onToggleDir={toggleDir}
                 dirKeyPrefix={`bcmp:${selectedRepo.id}:${baseBranch || 'HEAD'}:${targetBranch}`}
-                onSelect={(f) => openFileDiff(f)}
-                onItemContextMenu={(e, f) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setFileContextMenu({
-                    x: e.clientX || rect.right,
-                    y: e.clientY || rect.bottom,
-                    repo: selectedRepo,
-                    targetBranch,
-                    file: f
-                  });
-                }}
-                renderPrefix={(f) => {
-                  const isChecked = checkedFiles.has(f.path);
-                  return (
-                    <span
-                      className="checkbox-cell"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFileCheck(f.path);
-                      }}
-                      style={{
-                        color: isChecked ? 'var(--accent)' : 'var(--text-muted)'
-                      }}
-                      title="Select/unselect file for focused review or Get"
-                    >
-                      {isChecked ? (
-                        <CheckSquare size={14} />
-                      ) : (
-                        <Square size={14} />
-                      )}
-                    </span>
-                  );
-                }}
-                renderSuffix={(f) => (
-                  <>
-                    {reviewedFiles.has(f.path) && (
-                      <span
-                        title="Compared / reviewed in this session"
-                        style={{
-                          color: 'var(--status-a)',
-                          display: 'inline-flex',
-                          alignItems: 'center'
-                        }}
-                      >
-                        <Check size={12} />
-                      </span>
-                    )}
-                    {f.matchesBase ? (
-                      <span
-                        className="cmp-badge cmp-same"
-                        title="Identical to Current/Base branch (already merged/applied)"
-                      >
-                        = Same
-                      </span>
-                    ) : (
-                      <span
-                        className="cmp-badge cmp-diff"
-                        title="Currently differs from Current/Base branch"
-                      >
-                        ≠ Diff
-                      </span>
-                    )}
-                    {f.additions !== null && f.additions > 0 && (
-                      <span style={{ color: 'var(--status-a)', fontSize: 11 }}>
-                        +{f.additions}
-                      </span>
-                    )}
-                    {f.deletions !== null && f.deletions > 0 && (
-                      <span style={{ color: 'var(--status-d)', fontSize: 11 }}>
-                        -{f.deletions}
-                      </span>
-                    )}
-                    <span className={`status-badge status-${f.status}`}>
-                      {f.status}
-                    </span>
-                  </>
-                )}
-                renderActions={(f) => (
-                  <button
-                    type="button"
-                    className="mini-btn row-action-icon"
-                    title={`Checkout ${f.path} from ${targetBranch} into working tree`}
-                    onClick={() =>
-                      void onGetFileFromRef(
-                        selectedRepo.path,
-                        targetBranch,
-                        f.path
-                      )
-                    }
-                  >
-                    <Download size={11} />
-                  </button>
-                )}
+                onSelect={openFileDiff}
+                onItemContextMenu={handleCompareFileContextMenu}
+                renderPrefix={renderCompareFilePrefix}
+                renderSuffix={renderCompareFileSuffix}
+                renderActions={renderCompareFileActions}
               />
             )}
           </div>
@@ -977,4 +1014,4 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = ({
       )}
     </div>
   );
-};
+});

@@ -1,6 +1,6 @@
 import { ContextMenu } from './ContextMenu';
 import { RepoStar, StarredOnlyButton } from './StarControls';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -87,7 +87,199 @@ function joinRepoFilePath(repoPath: string, filePath: string): string {
   return `${base}/${filePath}`;
 }
 
-export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
+interface FileExplorerRepoGroupProps {
+  repo: RepoSummary;
+  files: FileEntry[] | undefined;
+  isLoading: boolean;
+  isExpanded: boolean;
+  filterQuery: string;
+  viewMode: ViewMode;
+  selectedFileKey: string | null;
+  expandedDirs: Set<string>;
+  canDrag: boolean;
+  draggedRepoId: string | null;
+  dropPosition: 'before' | 'after' | null;
+  isStarred: boolean;
+  onToggleRepo: (repoId: string) => void;
+  onToggleDir: (dirKey: string) => void;
+  onToggleStar: (repo: RepoSummary) => void;
+  onOpenBranchModal: (repo: RepoSummary) => void;
+  onOpenRepoInfo: (repo: RepoSummary) => void;
+  onSelectFile: (repo: RepoSummary, filePath: string) => void;
+  onCompareVsHead: (repo: RepoSummary, filePath: string) => void;
+  onDragStartRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragOverRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragLeaveRepo: (repoId: string, e: React.DragEvent) => void;
+  onDropRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragEndRepo: () => void;
+  onRepoContextMenu: (e: React.MouseEvent, repo: RepoSummary) => void;
+  onFileContextMenu: (e: React.MouseEvent, repo: RepoSummary, filePath: string) => void;
+}
+
+const FileExplorerRepoGroup: React.FC<FileExplorerRepoGroupProps> = React.memo(({
+  repo,
+  files,
+  isLoading,
+  isExpanded,
+  filterQuery,
+  viewMode,
+  selectedFileKey,
+  expandedDirs,
+  canDrag,
+  draggedRepoId,
+  dropPosition,
+  isStarred,
+  onToggleRepo,
+  onToggleDir,
+  onToggleStar,
+  onOpenBranchModal,
+  onOpenRepoInfo,
+  onSelectFile,
+  onCompareVsHead,
+  onDragStartRepo,
+  onDragOverRepo,
+  onDragLeaveRepo,
+  onDropRepo,
+  onDragEndRepo,
+  onRepoContextMenu,
+  onFileContextMenu
+}) => {
+  const allFiles = files ?? [];
+  const filtered = useMemo(() => {
+    if (!isExpanded) return [];
+    if (filterQuery) {
+      return allFiles
+        .filter((f) => f.path.toLowerCase().includes(filterQuery))
+        .slice(0, 400);
+    }
+    return allFiles.slice(0, 1500);
+  }, [isExpanded, filterQuery, allFiles]);
+
+  const statusLookup = useMemo(
+    () => (isExpanded ? new Map(repo.changes.map((c) => [c.path, c.status])) : null),
+    [isExpanded, repo.changes]
+  );
+
+  const isDirtyOrAhead = repo.changes.length > 0 || repo.ahead > 0;
+  const dropClass = dropPosition ? `drop-${dropPosition}` : '';
+
+  const getKey = useCallback((f: FileEntry) => `${repo.id}::${f.path}`, [repo.id]);
+  const getPath = useCallback((f: FileEntry) => f.path, []);
+  const handleSelect = useCallback(
+    (f: FileEntry) => onSelectFile(repo, f.path),
+    [onSelectFile, repo]
+  );
+  const handleItemContextMenu = useCallback(
+    (e: React.MouseEvent, f: FileEntry) => onFileContextMenu(e, repo, f.path),
+    [onFileContextMenu, repo]
+  );
+  const renderSuffix = useCallback(
+    (f: FileEntry) => {
+      const st = statusLookup?.get(f.path);
+      return st ? <span className={`status-badge status-${st}`}>{st}</span> : null;
+    },
+    [statusLookup]
+  );
+  const renderActions = useCallback(
+    (f: FileEntry) => (
+      <button
+        type="button"
+        className="mini-btn"
+        title="Diff against HEAD"
+        onClick={() => onCompareVsHead(repo, f.path)}
+      >
+        Diff
+      </button>
+    ),
+    [onCompareVsHead, repo]
+  );
+
+  return (
+    <div className={`repo-group ${dropClass}`.trim()}>
+      <div
+        className={`repo-header ${isDirtyOrAhead ? 'repo-dirty' : 'repo-clean'}`}
+        draggable={canDrag}
+        onDragStart={(e) => onDragStartRepo(repo.id, e)}
+        onDragOver={(e) => {
+          if (!draggedRepoId || draggedRepoId === repo.id) return;
+          onDragOverRepo(repo.id, e);
+        }}
+        onDragLeave={(e) => onDragLeaveRepo(repo.id, e)}
+        onDrop={(e) => onDropRepo(repo.id, e)}
+        onDragEnd={onDragEndRepo}
+        onContextMenu={(e) => onRepoContextMenu(e, repo)}
+        onClick={() => onToggleRepo(repo.id)}
+      >
+        {isExpanded ? (
+          <ChevronDown size={14} style={{ flexShrink: 0 }} />
+        ) : (
+          <ChevronRight size={14} style={{ flexShrink: 0 }} />
+        )}
+        <span className="repo-name" title={repo.path}>
+          {repo.name}
+        </span>
+        <button
+          type="button"
+          className="branch-tag clickable"
+          title={`${repo.branch} — Click to switch or create branch`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBranchModal(repo);
+          }}
+        >
+          <GitBranch size={10} />
+          {repo.branch}
+        </button>
+        <RepoStar starred={isStarred} onToggle={() => onToggleStar(repo)} />
+        <button
+          type="button"
+          className="icon-btn"
+          title="Repository details (remote URL, user, email...)"
+          style={{ padding: 2 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenRepoInfo(repo);
+          }}
+        >
+          <Info size={12} />
+        </button>
+        <span style={{ flex: 1 }} />
+        {repo.behind > 0 && (
+          <span
+            className="count-pill behind"
+            title={`${repo.behind} incoming commit(s) behind upstream`}
+          >
+            ↓{repo.behind}
+          </span>
+        )}
+        {isLoading ? (
+          <span className="count-pill">...</span>
+        ) : files ? (
+          <span className="count-pill">{allFiles.length}</span>
+        ) : null}
+      </div>
+
+      {isExpanded && (
+        <TreeOrListRenderer
+          items={filtered}
+          viewMode={filterQuery ? 'list' : viewMode}
+          getKey={getKey}
+          getPath={getPath}
+          selectedKey={selectedFileKey}
+          expandedDirs={expandedDirs}
+          onToggleDir={onToggleDir}
+          dirKeyPrefix={`files:${repo.id}`}
+          onSelect={handleSelect}
+          onItemContextMenu={handleItemContextMenu}
+          renderSuffix={renderSuffix}
+          renderActions={renderActions}
+        />
+      )}
+    </div>
+  );
+});
+
+export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = React.memo(({
   repos,
   viewMode,
   onChangeViewMode,
@@ -118,6 +310,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
 }) => {
   const [selectedRepoId, setSelectedRepoId] = useState<string>('ALL');
   const [filterText, setFilterText] = useState('');
+  const deferredFilterText = useDeferredValue(filterText);
   const [filesByRepo, setFilesByRepo] = useState<Record<string, FileEntry[]>>({});
   const [loadingRepos, setLoadingRepos] = useState<Set<string>>(new Set());
   const [expandedRepos, setExpandedRepos] = useState<Set<string>>(new Set());
@@ -187,23 +380,96 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
     return repos.filter((r) => r.id === selectedRepoId);
   }, [repos, selectedRepoId]);
 
-  const toggleRepo = (repo: RepoSummary) => {
+  const toggleRepo = useCallback((repoId: string) => {
     setExpandedRepos((prev) => {
       const next = new Set(prev);
-      if (next.has(repo.id)) next.delete(repo.id);
-      else next.add(repo.id);
+      if (next.has(repoId)) next.delete(repoId);
+      else next.add(repoId);
       return next;
     });
-  };
+  }, []);
 
-  const toggleDir = (dirKey: string) => {
+  const toggleDir = useCallback((dirKey: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(dirKey)) next.delete(dirKey);
       else next.add(dirKey);
       return next;
     });
-  };
+  }, []);
+
+  const handleDragStartRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    setDraggedRepoId(repoId);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', repoId);
+  }, []);
+
+  const handleDragOverRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    setDropIndicator((prev) =>
+      prev?.repoId === repoId && prev.position === position
+        ? prev
+        : { repoId, position }
+    );
+  }, []);
+
+  const handleDragLeaveRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    if (
+      e.relatedTarget instanceof Node &&
+      e.currentTarget.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    setDropIndicator((prev) => (prev?.repoId === repoId ? null : prev));
+  }, []);
+
+  const handleDropRepo = useCallback(
+    (repoId: string, e: React.DragEvent) => {
+      e.preventDefault();
+      const sourceId = draggedRepoId || e.dataTransfer.getData('text/plain');
+      const rect = e.currentTarget.getBoundingClientRect();
+      const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      setDraggedRepoId(null);
+      setDropIndicator(null);
+      if (sourceId && sourceId !== repoId) {
+        onReorderRepo(sourceId, repoId, position);
+      }
+    },
+    [draggedRepoId, onReorderRepo]
+  );
+
+  const handleDragEndRepo = useCallback(() => {
+    setDraggedRepoId(null);
+    setDropIndicator(null);
+  }, []);
+
+  const handleRepoContextMenu = useCallback(
+    (e: React.MouseEvent, repo: RepoSummary) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFileContextMenu(null);
+      const x = Math.min(e.clientX, window.innerWidth - 220);
+      const y = Math.min(e.clientY, window.innerHeight - 190);
+      setRepoContextMenu({ x, y, repo });
+    },
+    []
+  );
+
+  const handleFileContextMenu = useCallback(
+    (e: React.MouseEvent, repo: RepoSummary, filePath: string) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setRepoContextMenu(null);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX || rect.right;
+      const y = e.clientY || rect.bottom;
+      setFileContextMenu({ x, y, repo, filePath });
+    },
+    []
+  );
 
   const handleExpandAll = async () => {
     const repoIds = new Set(visibleRepos.map((r) => r.id));
@@ -310,176 +576,41 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
         {visibleRepos.map((repo) => {
           const isExpanded =
             selectedRepoId === repo.id || expandedRepos.has(repo.id);
-          const allFiles = filesByRepo[repo.id] ?? [];
-          const q = filterText.trim().toLowerCase();
-          const filtered = !isExpanded
-            ? []
-            : q
-              ? allFiles.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 400)
-              : allFiles.slice(0, 1500);
-
-          const statusLookup = isExpanded
-            ? new Map(repo.changes.map((c) => [c.path, c.status]))
+          const scopedSelectedKey = selectedFileKey?.startsWith(`${repo.id}::`)
+            ? selectedFileKey
             : null;
-
-          const isDirtyOrAhead = repo.changes.length > 0 || repo.ahead > 0;
-          const dropClass =
-            dropIndicator?.repoId === repo.id
-              ? `drop-${dropIndicator.position}`
-              : '';
-
           return (
-            <div key={repo.id} className={`repo-group ${dropClass}`.trim()}>
-              <div
-                className={`repo-header ${isDirtyOrAhead ? 'repo-dirty' : 'repo-clean'}`}
-                draggable={visibleRepos.length > 1}
-                onDragStart={(e) => {
-                  setDraggedRepoId(repo.id);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', repo.id);
-                }}
-                onDragOver={(e) => {
-                  if (!draggedRepoId || draggedRepoId === repo.id) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const position =
-                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                  setDropIndicator((prev) =>
-                    prev?.repoId === repo.id && prev.position === position
-                      ? prev
-                      : { repoId: repo.id, position }
-                  );
-                }}
-                onDragLeave={(e) => {
-                  if (
-                    e.relatedTarget instanceof Node &&
-                    e.currentTarget.contains(e.relatedTarget)
-                  ) {
-                    return;
-                  }
-                  setDropIndicator((prev) =>
-                    prev?.repoId === repo.id ? null : prev
-                  );
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const sourceId =
-                    draggedRepoId || e.dataTransfer.getData('text/plain');
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const position =
-                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                  setDraggedRepoId(null);
-                  setDropIndicator(null);
-                  if (sourceId && sourceId !== repo.id) {
-                    onReorderRepo(sourceId, repo.id, position);
-                  }
-                }}
-                onDragEnd={() => {
-                  setDraggedRepoId(null);
-                  setDropIndicator(null);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setFileContextMenu(null);
-                  const x = Math.min(e.clientX, window.innerWidth - 220);
-                  const y = Math.min(e.clientY, window.innerHeight - 190);
-                  setRepoContextMenu({ x, y, repo });
-                }}
-                onClick={() => toggleRepo(repo)}
-              >
-                {isExpanded ? (
-                  <ChevronDown size={14} style={{ flexShrink: 0 }} />
-                ) : (
-                  <ChevronRight size={14} style={{ flexShrink: 0 }} />
-                )}
-                <span className="repo-name" title={repo.path}>
-                  {repo.name}
-                </span>
-                <button
-                  type="button"
-                  className="branch-tag clickable"
-                  title={`${repo.branch} — Click to switch or create branch`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenBranchModal(repo);
-                  }}
-                >
-                  <GitBranch size={10} />
-                  {repo.branch}
-                </button>
-                <RepoStar
-                  starred={starredIds.has(repo.id)}
-                  onToggle={() => onToggleStar(repo)}
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="Repository details (remote URL, user, email...)"
-                  style={{ padding: 2 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenRepoInfo(repo);
-                  }}
-                >
-                  <Info size={12} />
-                </button>
-                <span style={{ flex: 1 }} />
-                {repo.behind > 0 && (
-                  <span
-                    className="count-pill behind"
-                    title={`${repo.behind} incoming commit(s) behind upstream`}
-                  >
-                    ↓{repo.behind}
-                  </span>
-                )}
-                {loadingRepos.has(repo.id) ? (
-                  <span className="count-pill">...</span>
-                ) : filesByRepo[repo.id] ? (
-                  <span className="count-pill">{allFiles.length}</span>
-                ) : null}
-              </div>
-
-              {isExpanded && (
-                <TreeOrListRenderer
-                  items={filtered}
-                  viewMode={q ? 'list' : viewMode}
-                  getKey={(f) => `${repo.id}::${f.path}`}
-                  getPath={(f) => f.path}
-                  selectedKey={selectedFileKey}
-                  expandedDirs={expandedDirs}
-                  onToggleDir={toggleDir}
-                  dirKeyPrefix={`files:${repo.id}`}
-                  onSelect={(f) => onSelectFile(repo, f.path)}
-                  onItemContextMenu={(e, f) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setRepoContextMenu(null);
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const x = e.clientX || rect.right;
-                    const y = e.clientY || rect.bottom;
-                    setFileContextMenu({ x, y, repo, filePath: f.path });
-                  }}
-                  renderSuffix={(f) => {
-                    const st = statusLookup?.get(f.path);
-                    return st ? (
-                      <span className={`status-badge status-${st}`}>{st}</span>
-                    ) : null;
-                  }}
-                  renderActions={(f) => (
-                    <button
-                      type="button"
-                      className="mini-btn"
-                      title="Diff against HEAD"
-                      onClick={() => onCompareVsHead(repo, f.path)}
-                    >
-                      Diff
-                    </button>
-                  )}
-                />
-              )}
-            </div>
+            <FileExplorerRepoGroup
+              key={repo.id}
+              repo={repo}
+              files={filesByRepo[repo.id]}
+              isLoading={loadingRepos.has(repo.id)}
+              isExpanded={isExpanded}
+              filterQuery={deferredFilterText.trim().toLowerCase()}
+              viewMode={viewMode}
+              selectedFileKey={scopedSelectedKey}
+              expandedDirs={expandedDirs}
+              canDrag={visibleRepos.length > 1}
+              draggedRepoId={draggedRepoId}
+              dropPosition={
+                dropIndicator?.repoId === repo.id ? dropIndicator.position : null
+              }
+              isStarred={starredIds.has(repo.id)}
+              onToggleRepo={toggleRepo}
+              onToggleDir={toggleDir}
+              onToggleStar={onToggleStar}
+              onOpenBranchModal={onOpenBranchModal}
+              onOpenRepoInfo={onOpenRepoInfo}
+              onSelectFile={onSelectFile}
+              onCompareVsHead={onCompareVsHead}
+              onDragStartRepo={handleDragStartRepo}
+              onDragOverRepo={handleDragOverRepo}
+              onDragLeaveRepo={handleDragLeaveRepo}
+              onDropRepo={handleDropRepo}
+              onDragEndRepo={handleDragEndRepo}
+              onRepoContextMenu={handleRepoContextMenu}
+              onFileContextMenu={handleFileContextMenu}
+            />
           );
         })}
       </div>
@@ -817,4 +948,4 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = ({
       )}
     </div>
   );
-};
+});

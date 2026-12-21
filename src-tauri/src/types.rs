@@ -52,6 +52,13 @@ pub struct ScanProgressPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceChangedPayload {
+    pub root_path: String,
+    pub repo_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RepoRefArg {
     pub id: String,
     pub name: String,

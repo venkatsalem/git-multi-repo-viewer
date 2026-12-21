@@ -1,4 +1,4 @@
-use crate::git_runner::{git_executable, run_git_raw};
+use crate::git_runner::{git_executable, run_blocking, run_git_raw};
 use crate::text_file::{
     apply_eol, encode_text, hash_bytes, mtime_ms, resolve_repo_file, write_in_place,
     RepoFileErrorKind, MAX_EDIT_FILE_BYTES,
@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
@@ -20,8 +20,8 @@ pub struct AppState {
     pub editor_dirty: Mutex<bool>,
     pub editor_label: Mutex<Option<String>>,
     pub allow_close: Mutex<bool>,
-    pub repo_paths: Mutex<HashSet<String>>,
-    pub path_locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    pub repo_paths: Arc<Mutex<HashSet<String>>>,
+    pub path_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     pub watcher_stop: Mutex<Option<std::sync::mpsc::Sender<()>>>,
     /// Cached (workspace root, discovered repository paths). Workspace scans reuse
     /// this instead of walking the directory tree every 15 seconds; a manual
@@ -81,39 +81,47 @@ pub fn get_platform() -> String {
 }
 
 #[tauri::command]
-pub fn check_git() -> GitAvailability {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let home_str = home.to_string_lossy().to_string();
-    match run_git_raw(&home_str, &["--version"], None) {
-        Ok(res) if res.success => GitAvailability {
-            ok: true,
-            version: Some(String::from_utf8_lossy(&res.stdout).trim().to_string()),
-            error: None,
-        },
-        Ok(res) => {
-            let mut message = res.stderr.trim().to_string();
-            if message.is_empty() {
-                message = format!("{} --version failed", git_executable());
+pub async fn check_git() -> GitAvailability {
+    run_blocking(|| {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let home_str = home.to_string_lossy().to_string();
+        match run_git_raw(&home_str, &["--version"], None) {
+            Ok(res) if res.success => GitAvailability {
+                ok: true,
+                version: Some(String::from_utf8_lossy(&res.stdout).trim().to_string()),
+                error: None,
+            },
+            Ok(res) => {
+                let mut message = res.stderr.trim().to_string();
+                if message.is_empty() {
+                    message = format!("{} --version failed", git_executable());
+                }
+                #[cfg(target_os = "macos")]
+                if message.to_lowercase().contains("xcrun")
+                    || message.to_lowercase().contains("xcode-select")
+                    || message.to_lowercase().contains("developer")
+                {
+                    message = "Git is not installed. Run \"xcode-select --install\" in Terminal, or install Git with Homebrew (\"brew install git\").".to_string();
+                }
+                GitAvailability {
+                    ok: false,
+                    version: None,
+                    error: Some(message),
+                }
             }
-            #[cfg(target_os = "macos")]
-            if message.to_lowercase().contains("xcrun")
-                || message.to_lowercase().contains("xcode-select")
-                || message.to_lowercase().contains("developer")
-            {
-                message = "Git is not installed. Run \"xcode-select --install\" in Terminal, or install Git with Homebrew (\"brew install git\").".to_string();
-            }
-            GitAvailability {
+            Err(e) => GitAvailability {
                 ok: false,
                 version: None,
-                error: Some(message),
-            }
+                error: Some(e),
+            },
         }
-        Err(e) => GitAvailability {
-            ok: false,
-            version: None,
-            error: Some(e),
-        },
-    }
+    })
+    .await
+    .unwrap_or_else(|e| GitAvailability {
+        ok: false,
+        version: None,
+        error: Some(e),
+    })
 }
 
 #[tauri::command]
@@ -176,8 +184,18 @@ pub fn open_root_in_new_window(root_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn set_theme_source(_app: AppHandle, _source: String) -> Result<(), String> {
-    Ok(())
+pub fn set_theme_source(window: tauri::WebviewWindow, source: String) -> Result<(), String> {
+    let theme = match source.as_str() {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn show_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -302,70 +320,74 @@ const BLOCKED_OPEN_EXTS: &[&str] = &[
 ];
 
 #[tauri::command]
-pub fn open_file_external(
-    state: State<AppState>,
+pub async fn open_file_external(
+    state: State<'_, AppState>,
     repo_path: String,
     file_path: String,
-) -> OpenExternalResult {
-    let allowed = state
-        .repo_paths
-        .lock()
-        .map(|s| {
-            if s.is_empty() {
-                true
-            } else {
-                let canon = fs::canonicalize(&repo_path).unwrap_or_else(|_| PathBuf::from(&repo_path));
-                s.contains(&path_key(&canon)) || s.contains(&path_key(Path::new(&repo_path)))
-            }
-        })
-        .unwrap_or(true);
+) -> Result<OpenExternalResult, String> {
+    let repo_paths = Arc::clone(&state.repo_paths);
+    run_blocking(move || {
+        let allowed = repo_paths
+            .lock()
+            .map(|s| {
+                if s.is_empty() {
+                    true
+                } else {
+                    let canon =
+                        fs::canonicalize(&repo_path).unwrap_or_else(|_| PathBuf::from(&repo_path));
+                    s.contains(&path_key(&canon)) || s.contains(&path_key(Path::new(&repo_path)))
+                }
+            })
+            .unwrap_or(true);
 
-    if !allowed {
-        return OpenExternalResult {
-            ok: false,
-            error: Some("This repository is not open in this window.".to_string()),
-            revealed: None,
-        };
-    }
-
-    match resolve_repo_file(&repo_path, &file_path) {
-        Ok(abs) => {
-            let ext = abs
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
-                .unwrap_or_default();
-            if BLOCKED_OPEN_EXTS.contains(&ext.as_str()) {
-                let _ = show_in_explorer(abs.to_string_lossy().to_string(), Some(true));
-                return OpenExternalResult {
-                    ok: true,
-                    error: None,
-                    revealed: Some(true),
-                };
-            }
-            match open::that(&abs) {
-                Ok(()) => OpenExternalResult {
-                    ok: true,
-                    error: None,
-                    revealed: None,
-                },
-                Err(e) => OpenExternalResult {
-                    ok: false,
-                    error: Some(e.to_string()),
-                    revealed: None,
-                },
-            }
+        if !allowed {
+            return OpenExternalResult {
+                ok: false,
+                error: Some("This repository is not open in this window.".to_string()),
+                revealed: None,
+            };
         }
-        Err(e) => OpenExternalResult {
-            ok: false,
-            error: Some(e.message),
-            revealed: None,
-        },
-    }
+
+        match resolve_repo_file(&repo_path, &file_path) {
+            Ok(abs) => {
+                let ext = abs
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
+                    .unwrap_or_default();
+                if BLOCKED_OPEN_EXTS.contains(&ext.as_str()) {
+                    let _ = show_in_explorer(abs.to_string_lossy().to_string(), Some(true));
+                    return OpenExternalResult {
+                        ok: true,
+                        error: None,
+                        revealed: Some(true),
+                    };
+                }
+                match open::that(&abs) {
+                    Ok(()) => OpenExternalResult {
+                        ok: true,
+                        error: None,
+                        revealed: None,
+                    },
+                    Err(e) => OpenExternalResult {
+                        ok: false,
+                        error: Some(e.to_string()),
+                        revealed: None,
+                    },
+                }
+            }
+            Err(e) => OpenExternalResult {
+                ok: false,
+                error: Some(e.message),
+                revealed: None,
+            },
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn stat_file(repo_path: String, file_path: String) -> FileStatResult {
-    match resolve_repo_file(&repo_path, &file_path) {
+pub async fn stat_file(repo_path: String, file_path: String) -> FileStatResult {
+    run_blocking(move || match resolve_repo_file(&repo_path, &file_path) {
         Ok(abs) => match fs::metadata(&abs) {
             Ok(meta) => FileStatResult {
                 exists: true,
@@ -383,127 +405,137 @@ pub fn stat_file(repo_path: String, file_path: String) -> FileStatResult {
             mtime_ms: None,
             size: None,
         },
-    }
+    })
+    .await
+    .unwrap_or(FileStatResult {
+        exists: false,
+        mtime_ms: None,
+        size: None,
+    })
 }
 
 #[tauri::command]
-pub fn save_file(
+pub async fn save_file(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     req: SaveFileRequest,
-) -> SaveFileResult {
-    let abs_path = match resolve_repo_file(&req.repo_path, &req.file_path) {
-        Ok(p) => p,
-        Err(e) => {
-            if e.kind == RepoFileErrorKind::Missing {
-                return SaveFileResult::Conflict {
-                    disk: ConflictDisk {
-                        exists: false,
-                        hash: None,
-                    },
+) -> Result<SaveFileResult, String> {
+    let path_locks = Arc::clone(&state.path_locks);
+    run_blocking(move || {
+        let abs_path = match resolve_repo_file(&req.repo_path, &req.file_path) {
+            Ok(p) => p,
+            Err(e) => {
+                if e.kind == RepoFileErrorKind::Missing {
+                    return SaveFileResult::Conflict {
+                        disk: ConflictDisk {
+                            exists: false,
+                            hash: None,
+                        },
+                    };
+                }
+                return SaveFileResult::Error {
+                    message: e.message,
+                    code: None,
                 };
             }
+        };
+
+        let key = path_key(&abs_path);
+        let lock = {
+            let mut map = path_locks.lock().unwrap();
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().unwrap();
+
+        let cur = match fs::read(&abs_path) {
+            Ok(b) => b,
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    return SaveFileResult::Conflict {
+                        disk: ConflictDisk {
+                            exists: false,
+                            hash: None,
+                        },
+                    };
+                }
+                return SaveFileResult::Error {
+                    message: format!("Could not save: {}", e),
+                    code: None,
+                };
+            }
+        };
+
+        if cur.len() > MAX_EDIT_FILE_BYTES {
             return SaveFileResult::Error {
-                message: e.message,
+                message: "The file is too large to edit.".to_string(),
                 code: None,
             };
         }
-    };
 
-    let key = path_key(&abs_path);
-    let lock = {
-        let mut map = state.path_locks.lock().unwrap();
-        map.entry(key)
-            .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
-            .clone()
-    };
-    let _guard = lock.lock().unwrap();
+        let cur_hash = hash_bytes(&cur);
+        if !req.force && cur_hash != req.expected_hash {
+            return SaveFileResult::Conflict {
+                disk: ConflictDisk {
+                    exists: true,
+                    hash: Some(cur_hash),
+                },
+            };
+        }
 
-    let cur = match fs::read(&abs_path) {
-        Ok(b) => b,
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                return SaveFileResult::Conflict {
-                    disk: ConflictDisk {
-                        exists: false,
-                        hash: None,
-                    },
-                };
-            }
+        let text = apply_eol(&req.content, &req.eol);
+        let (encoded, used_encoding) = encode_text(&text, &req.encoding);
+        if used_encoding != req.encoding && !req.allow_encoding_change {
+            return SaveFileResult::Unencodable;
+        }
+
+        if let Err(e) = write_in_place(&abs_path, &encoded) {
             return SaveFileResult::Error {
                 message: format!("Could not save: {}", e),
                 code: None,
             };
         }
-    };
 
-    if cur.len() > MAX_EDIT_FILE_BYTES {
-        return SaveFileResult::Error {
-            message: "The file is too large to edit.".to_string(),
-            code: None,
+        let meta_fs = match fs::metadata(&abs_path) {
+            Ok(m) => m,
+            Err(e) => {
+                return SaveFileResult::Error {
+                    message: format!("Saved, but failed to stat file: {}", e),
+                    code: None,
+                };
+            }
         };
-    }
 
-    let cur_hash = hash_bytes(&cur);
-    if !req.force && cur_hash != req.expected_hash {
-        return SaveFileResult::Conflict {
-            disk: ConflictDisk {
-                exists: true,
-                hash: Some(cur_hash),
+        let new_hash = hash_bytes(&encoded);
+        let abs_str = abs_path.to_string_lossy().to_string();
+        let mtime = mtime_ms(&meta_fs);
+        let size = meta_fs.len();
+
+        let _ = app.emit(
+            "file-changed",
+            FileChangedBroadcast {
+                abs_path: abs_str.clone(),
+                hash: new_hash.clone(),
+                mtime_ms: mtime,
+                size,
             },
-        };
-    }
+        );
 
-    let text = apply_eol(&req.content, &req.eol);
-    let (encoded, used_encoding) = encode_text(&text, &req.encoding);
-    if used_encoding != req.encoding && !req.allow_encoding_change {
-        return SaveFileResult::Unencodable;
-    }
-
-    if let Err(e) = write_in_place(&abs_path, &encoded) {
-        return SaveFileResult::Error {
-            message: format!("Could not save: {}", e),
-            code: None,
-        };
-    }
-
-    let meta_fs = match fs::metadata(&abs_path) {
-        Ok(m) => m,
-        Err(e) => {
-            return SaveFileResult::Error {
-                message: format!("Saved, but failed to stat file: {}", e),
-                code: None,
-            };
+        SaveFileResult::Saved {
+            meta: WorkingFileMeta {
+                repo_path: req.repo_path,
+                file_path: req.file_path,
+                abs_path: abs_str,
+                encoding: used_encoding,
+                eol: req.eol,
+                hash: new_hash,
+                mtime_ms: mtime,
+                size,
+            },
         }
-    };
-
-    let new_hash = hash_bytes(&encoded);
-    let abs_str = abs_path.to_string_lossy().to_string();
-    let mtime = mtime_ms(&meta_fs);
-    let size = meta_fs.len();
-
-    let _ = app.emit(
-        "file-changed",
-        FileChangedBroadcast {
-            abs_path: abs_str.clone(),
-            hash: new_hash.clone(),
-            mtime_ms: mtime,
-            size,
-        },
-    );
-
-    SaveFileResult::Saved {
-        meta: WorkingFileMeta {
-            repo_path: req.repo_path,
-            file_path: req.file_path,
-            abs_path: abs_str,
-            encoding: used_encoding,
-            eol: req.eol,
-            hash: new_hash,
-            mtime_ms: mtime,
-            size,
-        },
-    }
+    })
+    .await
 }
 
 #[tauri::command]

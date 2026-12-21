@@ -32,6 +32,11 @@ export interface WorkspaceScanResult {
   scannedAt: number;
 }
 
+export interface WorkspaceChangedPayload {
+  rootPath: string;
+  repoPaths: string[];
+}
+
 export interface CommitInfo {
   repoId: string;
   repoName: string;

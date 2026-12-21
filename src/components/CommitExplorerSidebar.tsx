@@ -1,7 +1,8 @@
 import { ContextMenu } from './ContextMenu';
 import { StarredOnlyButton } from './StarControls';
 import { PushPreviewDialog } from './PushPreviewDialog';
-import React, { useEffect, useMemo, useState } from 'react';
+import { VirtualList } from './VirtualList';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
   Copy,
@@ -200,7 +201,85 @@ function formatRelativeTime(tsSeconds: number): string {
   return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
-export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
+interface CommitRowProps {
+  commit: CommitInfo;
+  rowKey: string;
+  isSelected: boolean;
+  isChecked: boolean;
+  isNewSinceBaseline: boolean;
+  actionsDisabled: boolean;
+  onSelect: (c: CommitInfo) => void;
+  onToggleCheck: (key: string) => void;
+  onPushSingle: (c: CommitInfo) => void;
+  onContextMenu: (e: React.MouseEvent, c: CommitInfo) => void;
+}
+
+const CommitRow: React.FC<CommitRowProps> = React.memo(({
+  commit: c,
+  rowKey,
+  isSelected,
+  isChecked,
+  isNewSinceBaseline,
+  actionsDisabled,
+  onSelect,
+  onToggleCheck,
+  onPushSingle,
+  onContextMenu
+}) => (
+  <div
+    className={`commit-item ${isSelected ? 'selected' : ''}`}
+    onClick={() => onSelect(c)}
+    onContextMenu={(e) => onContextMenu(e, c)}
+  >
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <span
+        className="checkbox-cell"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleCheck(rowKey);
+        }}
+        style={{
+          color: isChecked ? 'var(--accent)' : 'var(--text-muted)'
+        }}
+        title="Select commit to push or cherry-pick"
+      >
+        {isChecked ? <CheckSquare size={14} /> : <Square size={14} />}
+      </span>
+      <div
+        className="commit-subject"
+        style={{ marginBottom: 0, flex: 1 }}
+        title={c.subject}
+      >
+        {c.subject}
+      </div>
+    </div>
+    <div className="commit-meta" style={{ paddingLeft: 20, marginTop: 3 }}>
+      <span className="tag-pill repo">{c.repoName}</span>
+      <span className="sha-pill">{c.shortSha}</span>
+      <span>{c.author}</span>
+      <span>• {formatRelativeTime(c.timestamp)}</span>
+      {c.unpushed && (
+        <>
+          <span className="tag-pill unpushed">UNPUSHED</span>
+          <button
+            className="commit-push-btn"
+            disabled={actionsDisabled}
+            title={`Push up to ${c.shortSha} (${c.repoName})`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPushSingle(c);
+            }}
+          >
+            <Upload size={10} /> Push
+          </button>
+        </>
+      )}
+      {isNewSinceBaseline && <span className="tag-pill baseline">NEW</span>}
+    </div>
+  </div>
+));
+
+export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React.memo(({
   repos,
   commits,
   loadingCommits,
@@ -243,6 +322,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   } | null>(null);
   const [filterMode, setFilterMode] = useState<CommitFilterMode>('all');
   const [searchText, setSearchText] = useState('');
+  const deferredSearchText = useDeferredValue(searchText);
   const [commitFiles, setCommitFiles] = useState<CommitFileChange[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
@@ -358,7 +438,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
   }, [selectedRepoPath, selectedBranchRef, branchCommits, commits]);
 
   const filteredCommits = useMemo(() => {
-    const q = searchText.trim().toLowerCase();
+    const q = deferredSearchText.trim().toLowerCase();
     return sourceCommits.filter((c) => {
       if (selectedRepoId !== 'ALL' && c.repoId !== selectedRepoId) return false;
       if (filterMode === 'unpushed' && !c.unpushed) return false;
@@ -384,7 +464,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     selectedRepoId,
     filterMode,
     baselineTimestamp,
-    searchText
+    deferredSearchText
   ]);
 
   const checkedCommitsByRepo = useMemo(() => {
@@ -444,14 +524,14 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     [aheadRepos]
   );
 
-  const toggleCommitCheck = (key: string) => {
+  const toggleCommitCheck = useCallback((key: string) => {
     setCheckedCommitKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  };
+  }, []);
 
   const handleRunCherryPick = async (noCommit: boolean) => {
     if (checkedCommitsByRepo.size === 0 || isCherryPicking) return;
@@ -534,14 +614,152 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
     });
   };
 
-  const toggleDir = (dirKey: string) => {
+  const toggleDir = useCallback((dirKey: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(dirKey)) next.delete(dirKey);
       else next.add(dirKey);
       return next;
     });
-  };
+  }, []);
+
+  const handleCommitContextMenu = useCallback(
+    (e: React.MouseEvent, c: CommitInfo) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setCommitMenu({
+        x: Math.min(e.clientX, window.innerWidth - 260),
+        y: Math.min(e.clientY, window.innerHeight - 260),
+        commit: c
+      });
+    },
+    []
+  );
+
+  const handlePushSingleCommit = useCallback(
+    (c: CommitInfo) => {
+      const plan = buildPushPlan([c], sourceCommits, repos);
+      if (plan.length === 0 || isPushing) return;
+      setPendingPush({
+        targets: plan.map((item) => ({
+          repoId: item.repoId,
+          repoName: item.repoName,
+          repoPath: item.repoPath,
+          commitSha: item.isFullBranchPush ? undefined : item.targetCommit.sha
+        })),
+        clearCheckedOnSuccess: false
+      });
+    },
+    [sourceCommits, repos, isPushing]
+  );
+
+  const getCommitKey = useCallback((c: CommitInfo) => `${c.repoId}::${c.sha}`, []);
+
+  const selectedCommitSha = selectedCommit?.sha ?? '';
+  const getCommitFileKey = useCallback(
+    (f: CommitFileChange) => `${selectedCommitSha}::${f.path}`,
+    [selectedCommitSha]
+  );
+  const getCommitFilePath = useCallback((f: CommitFileChange) => f.path, []);
+  const handleSelectCommitFile = useCallback(
+    (f: CommitFileChange) => {
+      if (selectedCommit) onSelectCommitFile(selectedCommit, f);
+    },
+    [selectedCommit, onSelectCommitFile]
+  );
+  const handleCommitFileContextMenu = useCallback(
+    (e: React.MouseEvent, f: CommitFileChange) => {
+      if (!selectedCommit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setCommitMenu(null);
+      const rect = e.currentTarget.getBoundingClientRect();
+      setCommitFileMenu({
+        x: e.clientX || rect.right,
+        y: e.clientY || rect.bottom,
+        commit: selectedCommit,
+        file: f
+      });
+    },
+    [selectedCommit]
+  );
+  const renderCommitFileSuffix = useCallback(
+    (f: CommitFileChange) => (
+      <>
+        {f.additions !== null && f.additions > 0 && (
+          <span style={{ color: 'var(--status-a)', fontSize: 11 }}>
+            +{f.additions}
+          </span>
+        )}
+        {f.deletions !== null && f.deletions > 0 && (
+          <span style={{ color: 'var(--status-d)', fontSize: 11 }}>
+            -{f.deletions}
+          </span>
+        )}
+        <span className={`status-badge status-${f.status}`}>
+          {f.status}
+        </span>
+      </>
+    ),
+    []
+  );
+  const renderCommitFileActions = useCallback(
+    (f: CommitFileChange) => (
+      <button
+        type="button"
+        className="mini-btn row-action-icon"
+        title="Checkout this file's commit version into current working tree (git checkout <sha> -- file)"
+        onClick={() => {
+          if (selectedCommit) {
+            void onGetFileFromRef(
+              selectedCommit.repoPath,
+              selectedCommit.sha,
+              f.path
+            );
+          }
+        }}
+      >
+        <Download size={11} />
+      </button>
+    ),
+    [selectedCommit, onGetFileFromRef]
+  );
+
+  const renderCommitRow = useCallback(
+    (c: CommitInfo) => {
+      const rowKey = `${c.repoId}::${c.sha}`;
+      const isSelected =
+        selectedCommit?.sha === c.sha && selectedCommit?.repoId === c.repoId;
+      const isChecked = checkedCommitKeys.has(rowKey);
+      const isNewSinceBaseline =
+        baselineTimestamp !== null && c.timestamp * 1000 >= baselineTimestamp;
+      return (
+        <CommitRow
+          commit={c}
+          rowKey={rowKey}
+          isSelected={isSelected}
+          isChecked={isChecked}
+          isNewSinceBaseline={isNewSinceBaseline}
+          actionsDisabled={isPushing || isCherryPicking}
+          onSelect={onSelectCommit}
+          onToggleCheck={toggleCommitCheck}
+          onPushSingle={handlePushSingleCommit}
+          onContextMenu={handleCommitContextMenu}
+        />
+      );
+    },
+    [
+      selectedCommit,
+      checkedCommitKeys,
+      baselineTimestamp,
+      isPushing,
+      isCherryPicking,
+      onSelectCommit,
+      toggleCommitCheck,
+      handlePushSingleCommit,
+      handleCommitContextMenu
+    ]
+  );
 
   const handleExpandAll = () => {
     if (!selectedCommit) return;
@@ -800,96 +1018,25 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
       )}
 
       <div className="split-vertical">
-        <div className="split-top">
-          {(loadingCommits || loadingBranchCommits) &&
-          filteredCommits.length === 0 ? (
+        {(loadingCommits || loadingBranchCommits) &&
+        filteredCommits.length === 0 ? (
+          <div className="split-top">
             <div className="empty-state">Loading commits...</div>
-          ) : filteredCommits.length === 0 ? (
+          </div>
+        ) : filteredCommits.length === 0 ? (
+          <div className="split-top">
             <div className="empty-state">No matching commits found.</div>
-          ) : (
-            filteredCommits.map((c) => {
-              const rowKey = `${c.repoId}::${c.sha}`;
-              const isSelected =
-                selectedCommit?.sha === c.sha &&
-                selectedCommit?.repoId === c.repoId;
-              const isChecked = checkedCommitKeys.has(rowKey);
-              const isNewSinceBaseline =
-                baselineTimestamp !== null &&
-                c.timestamp * 1000 >= baselineTimestamp;
-              return (
-                <div
-                  key={rowKey}
-                  className={`commit-item ${isSelected ? 'selected' : ''}`}
-                  onClick={() => onSelectCommit(c)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setCommitMenu({
-                      x: Math.min(e.clientX, window.innerWidth - 260),
-                      y: Math.min(e.clientY, window.innerHeight - 260),
-                      commit: c
-                    });
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      className="checkbox-cell"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCommitCheck(rowKey);
-                      }}
-                      style={{
-                        color: isChecked
-                          ? 'var(--accent)'
-                          : 'var(--text-muted)'
-                      }}
-                      title="Select commit to push or cherry-pick"
-                    >
-                      {isChecked ? (
-                        <CheckSquare size={14} />
-                      ) : (
-                        <Square size={14} />
-                      )}
-                    </span>
-                    <div
-                      className="commit-subject"
-                      style={{ marginBottom: 0, flex: 1 }}
-                      title={c.subject}
-                    >
-                      {c.subject}
-                    </div>
-                  </div>
-                  <div className="commit-meta" style={{ paddingLeft: 20, marginTop: 3 }}>
-                    <span className="tag-pill repo">{c.repoName}</span>
-                    <span className="sha-pill">{c.shortSha}</span>
-                    <span>{c.author}</span>
-                    <span>• {formatRelativeTime(c.timestamp)}</span>
-                    {c.unpushed && (
-                      <>
-                        <span className="tag-pill unpushed">UNPUSHED</span>
-                        <button
-                          className="commit-push-btn"
-                          disabled={isPushing || isCherryPicking}
-                          title={`Push up to ${c.shortSha} (${c.repoName})`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const plan = buildPushPlan([c], sourceCommits, repos);
-                            requestPushPlan(plan, false);
-                          }}
-                        >
-                          <Upload size={10} /> Push
-                        </button>
-                      </>
-                    )}
-                    {isNewSinceBaseline && (
-                      <span className="tag-pill baseline">NEW</span>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+          </div>
+        ) : (
+          <VirtualList
+            items={filteredCommits}
+            estimatedRowHeight={58}
+            overscan={15}
+            className="split-top"
+            getKey={getCommitKey}
+            renderItem={renderCommitRow}
+          />
+        )}
 
         <div className="split-bottom">
           <div className="sidebar-header" style={{ padding: '6px 10px' }}>
@@ -916,8 +1063,8 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
               <TreeOrListRenderer
                 items={commitFiles}
                 viewMode={viewMode}
-                getKey={(f) => `${selectedCommit.sha}::${f.path}`}
-                getPath={(f) => f.path}
+                getKey={getCommitFileKey}
+                getPath={getCommitFilePath}
                 selectedKey={
                   selectedCommitFile
                     ? `${selectedCommit.sha}::${selectedCommitFile}`
@@ -926,52 +1073,10 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
                 expandedDirs={expandedDirs}
                 onToggleDir={toggleDir}
                 dirKeyPrefix={`cmt:${selectedCommit.sha}`}
-                onSelect={(f) => onSelectCommitFile(selectedCommit, f)}
-                onItemContextMenu={(e, f) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setCommitMenu(null);
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setCommitFileMenu({
-                    x: e.clientX || rect.right,
-                    y: e.clientY || rect.bottom,
-                    commit: selectedCommit,
-                    file: f
-                  });
-                }}
-                renderSuffix={(f) => (
-                  <>
-                    {f.additions !== null && f.additions > 0 && (
-                      <span style={{ color: 'var(--status-a)', fontSize: 11 }}>
-                        +{f.additions}
-                      </span>
-                    )}
-                    {f.deletions !== null && f.deletions > 0 && (
-                      <span style={{ color: 'var(--status-d)', fontSize: 11 }}>
-                        -{f.deletions}
-                      </span>
-                    )}
-                    <span className={`status-badge status-${f.status}`}>
-                      {f.status}
-                    </span>
-                  </>
-                )}
-                renderActions={(f) => (
-                  <button
-                    type="button"
-                    className="mini-btn row-action-icon"
-                    title="Checkout this file's commit version into current working tree (git checkout <sha> -- file)"
-                    onClick={() =>
-                      void onGetFileFromRef(
-                        selectedCommit.repoPath,
-                        selectedCommit.sha,
-                        f.path
-                      )
-                    }
-                  >
-                    <Download size={11} />
-                  </button>
-                )}
+                onSelect={handleSelectCommitFile}
+                onItemContextMenu={handleCommitFileContextMenu}
+                renderSuffix={renderCommitFileSuffix}
+                renderActions={renderCommitFileActions}
               />
             )}
           </div>
@@ -1108,4 +1213,4 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = ({
       )}
     </div>
   );
-};
+});

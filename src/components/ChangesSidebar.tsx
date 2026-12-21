@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ContextMenu } from './ContextMenu';
 import { RepoStar, StarredOnlyButton } from './StarControls';
 import {
@@ -145,7 +145,564 @@ export function makeChangeKey(repoId: string, filePath: string): string {
   return `${repoId}::${filePath}`;
 }
 
-export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
+interface ChangesRepoGroupProps {
+  repo: RepoSummary;
+  filteredChanges: ChangedFile[];
+  stagedChanges: ChangedFile[];
+  unstagedChanges: ChangedFile[];
+  heldChanges: ChangedFile[];
+  changeFilter: ChangeFilter;
+  viewMode: ViewMode;
+  isExpanded: boolean;
+  selectedChangeKey: string | null;
+  selectedChangePreset?: string;
+  checkedKeys: Set<string>;
+  heldKeys: Set<string>;
+  expandedDirs: Set<string>;
+  baselineChanged: boolean;
+  isStarred: boolean;
+  canDrag: boolean;
+  draggedRepoId: string | null;
+  dropPosition: 'before' | 'after' | null;
+  onToggleRepoExpand: (repoId: string) => void;
+  onToggleRepoCheck: (repo: RepoSummary) => void;
+  onToggleCheck: (key: string) => void;
+  onToggleHold: (key: string) => void;
+  onToggleHoldMany: (keys: string[], hold: boolean) => void;
+  onToggleDir: (dirKey: string) => void;
+  onToggleStar: (repo: RepoSummary) => void;
+  onOpenBranchModal: (repo: RepoSummary) => void;
+  onOpenRepoInfo: (repo: RepoSummary) => void;
+  onSelectChange: (
+    repo: RepoSummary,
+    file: ChangedFile,
+    preferredPreset?: DiffPreset
+  ) => void;
+  onStageFile: (repo: RepoSummary, file: ChangedFile) => Promise<void>;
+  onUnstageFile: (repo: RepoSummary, file: ChangedFile) => Promise<void>;
+  onStageManyFiles: (repo: RepoSummary, paths: string[]) => Promise<void>;
+  onUnstageManyFiles: (repo: RepoSummary, paths: string[]) => Promise<void>;
+  onDragStartRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragOverRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragLeaveRepo: (repoId: string, e: React.DragEvent) => void;
+  onDropRepo: (repoId: string, e: React.DragEvent) => void;
+  onDragEndRepo: () => void;
+  onRepoContextMenu: (e: React.MouseEvent, repo: RepoSummary) => void;
+  onFileContextMenu: (
+    e: React.MouseEvent,
+    repo: RepoSummary,
+    file: ChangedFile,
+    section: 'staged' | 'unstaged' | 'held'
+  ) => void;
+}
+
+const ChangesRepoGroup: React.FC<ChangesRepoGroupProps> = React.memo(({
+  repo,
+  filteredChanges,
+  stagedChanges,
+  unstagedChanges,
+  heldChanges,
+  changeFilter,
+  viewMode,
+  isExpanded,
+  selectedChangeKey,
+  selectedChangePreset,
+  checkedKeys,
+  heldKeys,
+  expandedDirs,
+  baselineChanged,
+  isStarred,
+  canDrag,
+  draggedRepoId,
+  dropPosition,
+  onToggleRepoExpand,
+  onToggleRepoCheck,
+  onToggleCheck,
+  onToggleHold,
+  onToggleHoldMany,
+  onToggleDir,
+  onToggleStar,
+  onOpenBranchModal,
+  onOpenRepoInfo,
+  onSelectChange,
+  onStageFile,
+  onUnstageFile,
+  onStageManyFiles,
+  onUnstageManyFiles,
+  onDragStartRepo,
+  onDragOverRepo,
+  onDragLeaveRepo,
+  onDropRepo,
+  onDragEndRepo,
+  onRepoContextMenu,
+  onFileContextMenu
+}) => {
+  const selectableChanges = filteredChanges.filter(
+    (c) => !heldKeys.has(makeChangeKey(repo.id, c.path))
+  );
+  const allChecked =
+    selectableChanges.length > 0 &&
+    selectableChanges.every((c) =>
+      checkedKeys.has(makeChangeKey(repo.id, c.path))
+    );
+  const someChecked =
+    !allChecked &&
+    selectableChanges.some((c) =>
+      checkedKeys.has(makeChangeKey(repo.id, c.path))
+    );
+  const isDirtyOrAhead =
+    repo.changes.length > 0 || repo.ahead > 0 || repo.behind > 0;
+  const dropClass = dropPosition ? `drop-${dropPosition}` : '';
+
+  const showStagedSection =
+    stagedChanges.length > 0 &&
+    (changeFilter === 'all' || changeFilter === 'staged');
+  const showUnstagedSection =
+    unstagedChanges.length > 0 &&
+    (changeFilter === 'all' || changeFilter === 'unstaged');
+  const showHeldSection =
+    heldChanges.length > 0 &&
+    (changeFilter === 'all' || changeFilter === 'held');
+
+  const stagedSelectedKey =
+    selectedChangePreset === 'head-staged'
+      ? selectedChangeKey
+      : selectedChangePreset !== 'staged-working' &&
+          unstagedChanges.length === 0
+        ? selectedChangeKey
+        : null;
+  const unstagedSelectedKey =
+    selectedChangePreset === 'staged-working' ||
+    (selectedChangePreset !== 'head-staged' && unstagedChanges.length > 0)
+      ? selectedChangeKey
+      : null;
+
+  const getKey = useCallback((c: ChangedFile) => makeChangeKey(repo.id, c.path), [repo.id]);
+  const getPath = useCallback((c: ChangedFile) => c.path, []);
+  const handleSelectStaged = useCallback(
+    (c: ChangedFile) => onSelectChange(repo, c, 'head-staged'),
+    [onSelectChange, repo]
+  );
+  const handleSelectUnstaged = useCallback(
+    (c: ChangedFile) =>
+      onSelectChange(repo, c, c.staged ? 'staged-working' : 'head-working'),
+    [onSelectChange, repo]
+  );
+  const handleSelectHeld = useCallback(
+    (c: ChangedFile) =>
+      onSelectChange(
+        repo,
+        c,
+        c.staged && !c.unstaged ? 'head-staged' : 'head-working'
+      ),
+    [onSelectChange, repo]
+  );
+  const handleStagedCtx = useCallback(
+    (e: React.MouseEvent, f: ChangedFile) => onFileContextMenu(e, repo, f, 'staged'),
+    [onFileContextMenu, repo]
+  );
+  const handleUnstagedCtx = useCallback(
+    (e: React.MouseEvent, f: ChangedFile) => onFileContextMenu(e, repo, f, 'unstaged'),
+    [onFileContextMenu, repo]
+  );
+  const handleHeldCtx = useCallback(
+    (e: React.MouseEvent, f: ChangedFile) => onFileContextMenu(e, repo, f, 'held'),
+    [onFileContextMenu, repo]
+  );
+  const renderCheckboxPrefix = useCallback(
+    (c: ChangedFile) => {
+      const k = makeChangeKey(repo.id, c.path);
+      const checked = checkedKeys.has(k);
+      return (
+        <span
+          className="checkbox-cell"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleCheck(k);
+          }}
+          style={{
+            color: checked ? 'var(--accent)' : 'var(--text-muted)'
+          }}
+        >
+          {checked ? <CheckSquare size={14} /> : <Square size={14} />}
+        </span>
+      );
+    },
+    [repo.id, checkedKeys, onToggleCheck]
+  );
+  const renderHeldPrefix = useCallback(
+    (c: ChangedFile) => {
+      const k = makeChangeKey(repo.id, c.path);
+      return (
+        <span
+          className="checkbox-cell"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleHold(k);
+          }}
+          style={{ color: 'var(--status-m)' }}
+          title="Flagged as Hold / Do Not Commit (click to unhold)"
+        >
+          <Ban size={13} />
+        </span>
+      );
+    },
+    [repo.id, onToggleHold]
+  );
+  const renderStagedSuffix = useCallback(
+    (c: ChangedFile) => (
+      <>
+        <span className="state-pill state-staged" title="Staged in Git index">
+          S
+        </span>
+        {c.unstaged && (
+          <span
+            className="state-pill state-partial"
+            title="Also has unstaged edits in working tree"
+          >
+            +W
+          </span>
+        )}
+        <span
+          className={`status-badge status-${c.indexStatus === ' ' ? c.status : c.indexStatus}`}
+        >
+          {c.indexStatus !== ' ' ? c.indexStatus : c.status}
+        </span>
+      </>
+    ),
+    []
+  );
+  const renderUnstagedSuffix = useCallback((c: ChangedFile) => {
+    const wtChar = c.untracked
+      ? '?'
+      : c.worktreeStatus !== ' '
+        ? c.worktreeStatus
+        : c.status;
+    return (
+      <>
+        <span
+          className={`state-pill ${c.untracked ? 'state-untracked' : 'state-unstaged'}`}
+          title={
+            c.untracked
+              ? 'Untracked file (not in Git index)'
+              : 'Unstaged working tree changes'
+          }
+        >
+          {c.untracked ? '?' : 'U'}
+        </span>
+        {c.staged && (
+          <span
+            className="state-pill state-partial"
+            title="Also has staged changes in index"
+          >
+            +S
+          </span>
+        )}
+        <span className={`status-badge status-${wtChar}`}>{wtChar}</span>
+      </>
+    );
+  }, []);
+  const renderHeldSuffix = useCallback(
+    (c: ChangedFile) => (
+      <>
+        <span className="state-pill state-held" title="Flagged as Do Not Commit">
+          HOLD
+        </span>
+        {c.staged && (
+          <span
+            className="state-pill state-staged"
+            title="Warning: still staged in Git index (click Unstage to clear)"
+          >
+            S
+          </span>
+        )}
+        <span className={`status-badge status-${c.status}`}>{c.status}</span>
+      </>
+    ),
+    []
+  );
+  const renderStagedActions = useCallback(
+    (c: ChangedFile) => (
+      <button
+        type="button"
+        className="mini-btn row-action-icon"
+        title="Unstage file (keeps local edits in Unstaged)"
+        onClick={() => void onUnstageFile(repo, c)}
+      >
+        −
+      </button>
+    ),
+    [onUnstageFile, repo]
+  );
+  const renderUnstagedActions = useCallback(
+    (c: ChangedFile) => (
+      <button
+        type="button"
+        className="mini-btn row-action-icon"
+        title="Stage file"
+        onClick={() => void onStageFile(repo, c)}
+      >
+        +
+      </button>
+    ),
+    [onStageFile, repo]
+  );
+  const renderHeldActions = useCallback(
+    (c: ChangedFile) => {
+      const k = makeChangeKey(repo.id, c.path);
+      return (
+        <button
+          type="button"
+          className="mini-btn row-action-icon"
+          title="Resume / Unhold file"
+          onClick={() => onToggleHold(k)}
+        >
+          <PlayCircle size={11} />
+        </button>
+      );
+    },
+    [repo.id, onToggleHold]
+  );
+
+  return (
+    <div className={`repo-group ${dropClass}`.trim()}>
+      <div
+        className={`repo-header ${isDirtyOrAhead ? 'repo-dirty' : 'repo-clean'}`}
+        draggable={canDrag}
+        onDragStart={(e) => onDragStartRepo(repo.id, e)}
+        onDragOver={(e) => {
+          if (!draggedRepoId || draggedRepoId === repo.id) return;
+          onDragOverRepo(repo.id, e);
+        }}
+        onDragLeave={(e) => onDragLeaveRepo(repo.id, e)}
+        onDrop={(e) => onDropRepo(repo.id, e)}
+        onDragEnd={onDragEndRepo}
+        onContextMenu={(e) => onRepoContextMenu(e, repo)}
+        onClick={() => onToggleRepoExpand(repo.id)}
+      >
+        {isExpanded ? (
+          <ChevronDown size={14} style={{ flexShrink: 0 }} />
+        ) : (
+          <ChevronRight size={14} style={{ flexShrink: 0 }} />
+        )}
+        <span
+          className="checkbox-cell"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleRepoCheck(repo);
+          }}
+          style={{
+            color:
+              allChecked || someChecked ? 'var(--accent)' : 'var(--text-muted)'
+          }}
+          title="Select/deselect all changes in this repo"
+        >
+          {allChecked ? <CheckSquare size={14} /> : <Square size={14} />}
+        </span>
+        <span className="repo-name" title={repo.path}>
+          {repo.name}
+        </span>
+        <button
+          type="button"
+          className="branch-tag clickable"
+          title={`${repo.branch} — Click to switch or create branch`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBranchModal(repo);
+          }}
+        >
+          <GitBranch size={10} />
+          {repo.branch}
+        </button>
+        <RepoStar starred={isStarred} onToggle={() => onToggleStar(repo)} />
+        <button
+          type="button"
+          className="icon-btn"
+          title="Repository details (remote URL, user, email...)"
+          style={{ padding: 2 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenRepoInfo(repo);
+          }}
+        >
+          <Info size={12} />
+        </button>
+        <span style={{ flex: 1 }} />
+        {baselineChanged && (
+          <span
+            className="count-pill baseline"
+            title="HEAD moved since baseline snapshot"
+          >
+            new commits
+          </span>
+        )}
+        {repo.ahead > 0 && (
+          <span
+            className="count-pill ahead"
+            title={`${repo.ahead} unpushed commit(s)`}
+          >
+            ↑{repo.ahead}
+          </span>
+        )}
+        {repo.behind > 0 && (
+          <span
+            className="count-pill behind"
+            title={`${repo.behind} incoming commit(s) behind upstream`}
+          >
+            ↓{repo.behind}
+          </span>
+        )}
+        {stagedChanges.length > 0 && (
+          <span
+            className="count-pill staged-pill"
+            title={`${stagedChanges.length} staged change(s)`}
+          >
+            S:{stagedChanges.length}
+          </span>
+        )}
+        {unstagedChanges.length > 0 && (
+          <span
+            className="count-pill unstaged-pill"
+            title={`${unstagedChanges.length} unstaged/untracked change(s)`}
+          >
+            U:{unstagedChanges.length}
+          </span>
+        )}
+        {heldChanges.length > 0 && (
+          <span
+            className="count-pill held-pill"
+            title={`${heldChanges.length} held (do not commit)`}
+          >
+            H:{heldChanges.length}
+          </span>
+        )}
+        {stagedChanges.length === 0 &&
+          unstagedChanges.length === 0 &&
+          heldChanges.length === 0 && <span className="count-pill">0</span>}
+      </div>
+
+      {isExpanded && showStagedSection && (
+        <div className="change-section">
+          <div className="change-section-header staged">
+            <CheckCircle2 size={12} />
+            <span>STAGED CHANGES</span>
+            <span className="count-pill staged-pill">
+              {stagedChanges.length}
+            </span>
+            <span style={{ flex: 1 }} />
+            <button
+              className="mini-btn"
+              title="Unstage all staged files in this repo (moves them to Unstaged without discarding edits)"
+              onClick={() =>
+                void onUnstageManyFiles(
+                  repo,
+                  stagedChanges.map((c) => c.path)
+                )
+              }
+            >
+              Unstage All
+            </button>
+          </div>
+          <TreeOrListRenderer
+            items={stagedChanges}
+            viewMode={viewMode}
+            getKey={getKey}
+            getPath={getPath}
+            selectedKey={stagedSelectedKey}
+            expandedDirs={expandedDirs}
+            onToggleDir={onToggleDir}
+            dirKeyPrefix={`staged:${repo.id}`}
+            onSelect={handleSelectStaged}
+            onItemContextMenu={handleStagedCtx}
+            renderPrefix={renderCheckboxPrefix}
+            renderSuffix={renderStagedSuffix}
+            renderActions={renderStagedActions}
+          />
+        </div>
+      )}
+
+      {isExpanded && showUnstagedSection && (
+        <div className="change-section">
+          <div className="change-section-header unstaged">
+            <CircleDot size={12} />
+            <span>UNSTAGED CHANGES</span>
+            <span className="count-pill unstaged-pill">
+              {unstagedChanges.length}
+            </span>
+            <span style={{ flex: 1 }} />
+            <button
+              className="mini-btn"
+              title="Stage all unstaged/untracked files in this repo"
+              onClick={() =>
+                void onStageManyFiles(
+                  repo,
+                  unstagedChanges.map((c) => c.path)
+                )
+              }
+            >
+              Stage All
+            </button>
+          </div>
+          <TreeOrListRenderer
+            items={unstagedChanges}
+            viewMode={viewMode}
+            getKey={getKey}
+            getPath={getPath}
+            selectedKey={unstagedSelectedKey}
+            expandedDirs={expandedDirs}
+            onToggleDir={onToggleDir}
+            dirKeyPrefix={`unstaged:${repo.id}`}
+            onSelect={handleSelectUnstaged}
+            onItemContextMenu={handleUnstagedCtx}
+            renderPrefix={renderCheckboxPrefix}
+            renderSuffix={renderUnstagedSuffix}
+            renderActions={renderUnstagedActions}
+          />
+        </div>
+      )}
+
+      {isExpanded && showHeldSection && (
+        <div className="change-section held-section">
+          <div className="change-section-header held">
+            <Ban size={12} />
+            <span>HELD (DO NOT COMMIT)</span>
+            <span className="count-pill held-pill">{heldChanges.length}</span>
+            <span style={{ flex: 1 }} />
+            <button
+              className="mini-btn"
+              title="Resume all held files back to normal changes"
+              onClick={() =>
+                onToggleHoldMany(
+                  heldChanges.map((c) => makeChangeKey(repo.id, c.path)),
+                  false
+                )
+              }
+            >
+              Unhold All
+            </button>
+          </div>
+          <TreeOrListRenderer
+            items={heldChanges}
+            viewMode={viewMode}
+            getKey={getKey}
+            getPath={getPath}
+            selectedKey={selectedChangeKey}
+            expandedDirs={expandedDirs}
+            onToggleDir={onToggleDir}
+            dirKeyPrefix={`held:${repo.id}`}
+            onSelect={handleSelectHeld}
+            onItemContextMenu={handleHeldCtx}
+            renderPrefix={renderHeldPrefix}
+            renderSuffix={renderHeldSuffix}
+            renderActions={renderHeldActions}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const ChangesSidebar: React.FC<ChangesSidebarProps> = React.memo(({
   repos,
   viewMode,
   onChangeViewMode,
@@ -198,6 +755,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   baselineMap
 }) => {
   const [filterText, setFilterText] = useState('');
+  const deferredFilterText = useDeferredValue(filterText);
   const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all');
   const [onlyDirtyRepos, setOnlyDirtyRepos] = useState(true);
   const [showOtherRepos, setShowOtherRepos] = useState(false);
@@ -294,7 +852,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
   }, [repos, heldKeys]);
 
   const matchingRepos = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
+    const q = deferredFilterText.trim().toLowerCase();
     return repos
       .map((repo) => {
         const filteredChanges = q
@@ -341,7 +899,7 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
           return true;
         }
       );
-  }, [repos, filterText, onlyDirtyRepos, changeFilter, heldKeys]);
+  }, [repos, deferredFilterText, onlyDirtyRepos, changeFilter, heldKeys]);
 
   // "Starred only": unstarred repos are tucked into one row so a change in a
   // repo you do not follow is never silently hidden (only repos that have
@@ -443,23 +1001,101 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
     };
   }, [repos, heldKeys]);
 
-  const toggleRepoExpand = (repoId: string) => {
+  const toggleRepoExpand = useCallback((repoId: string) => {
     setExpandedRepos((prev) => {
       const next = new Set(prev);
       if (next.has(repoId)) next.delete(repoId);
       else next.add(repoId);
       return next;
     });
-  };
+  }, []);
 
-  const toggleDir = (dirKey: string) => {
+  const toggleDir = useCallback((dirKey: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(dirKey)) next.delete(dirKey);
       else next.add(dirKey);
       return next;
     });
-  };
+  }, []);
+
+  const handleDragStartRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    setDraggedRepoId(repoId);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', repoId);
+  }, []);
+
+  const handleDragOverRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    setDropIndicator((prev) =>
+      prev?.repoId === repoId && prev.position === position
+        ? prev
+        : { repoId, position }
+    );
+  }, []);
+
+  const handleDragLeaveRepo = useCallback((repoId: string, e: React.DragEvent) => {
+    if (
+      e.relatedTarget instanceof Node &&
+      e.currentTarget.contains(e.relatedTarget)
+    ) {
+      return;
+    }
+    setDropIndicator((prev) => (prev?.repoId === repoId ? null : prev));
+  }, []);
+
+  const handleDropRepo = useCallback(
+    (repoId: string, e: React.DragEvent) => {
+      e.preventDefault();
+      const sourceId = draggedRepoId || e.dataTransfer.getData('text/plain');
+      const rect = e.currentTarget.getBoundingClientRect();
+      const position = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      setDraggedRepoId(null);
+      setDropIndicator(null);
+      if (sourceId && sourceId !== repoId) {
+        onReorderRepo(sourceId, repoId, position);
+      }
+    },
+    [draggedRepoId, onReorderRepo]
+  );
+
+  const handleDragEndRepo = useCallback(() => {
+    setDraggedRepoId(null);
+    setDropIndicator(null);
+  }, []);
+
+  const handleRepoContextMenu = useCallback(
+    (e: React.MouseEvent, repo: RepoSummary) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setContextMenu(null);
+      const x = Math.min(e.clientX, window.innerWidth - 220);
+      const y = Math.min(e.clientY, window.innerHeight - 190);
+      setRepoContextMenu({ x, y, repo });
+    },
+    []
+  );
+
+  const handleFileContextMenu = useCallback(
+    (
+      e: React.MouseEvent,
+      repo: RepoSummary,
+      file: ChangedFile,
+      section: 'staged' | 'unstaged' | 'held'
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setRepoContextMenu(null);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const rawX = e.clientX || rect.right;
+      const rawY = e.clientY || rect.bottom;
+      setContextMenu({ x: rawX, y: rawY, repo, file, section });
+    },
+    []
+  );
 
   const handleExpandAll = () => {
     const repoIds = new Set<string>();
@@ -710,549 +1346,68 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
             }) => {
               const isExpanded =
                 expandedRepos.has(repo.id) || changeFilter !== 'all';
-              const selectableChanges = filteredChanges.filter(
-                (c) => !heldKeys.has(makeChangeKey(repo.id, c.path))
-              );
-              const allChecked =
-                selectableChanges.length > 0 &&
-                selectableChanges.every((c) =>
-                  checkedKeys.has(makeChangeKey(repo.id, c.path))
-                );
-              const someChecked =
-                !allChecked &&
-                selectableChanges.some((c) =>
-                  checkedKeys.has(makeChangeKey(repo.id, c.path))
-                );
-              const baselineChanged =
+              const scopedSelectedKey = selectedChangeKey?.startsWith(
+                `${repo.id}::`
+              )
+                ? selectedChangeKey
+                : null;
+              const baselineChanged = Boolean(
                 baselineMap[repo.id] &&
-                repo.headSha &&
-                baselineMap[repo.id] !== repo.headSha;
-
-              const isDirtyOrAhead =
-                repo.changes.length > 0 || repo.ahead > 0 || repo.behind > 0;
-              const dropClass =
-                dropIndicator?.repoId === repo.id
-                  ? `drop-${dropIndicator.position}`
-                  : '';
-
-              const showStagedSection =
-                stagedChanges.length > 0 &&
-                (changeFilter === 'all' || changeFilter === 'staged');
-              const showUnstagedSection =
-                unstagedChanges.length > 0 &&
-                (changeFilter === 'all' || changeFilter === 'unstaged');
-              const showHeldSection =
-                heldChanges.length > 0 &&
-                (changeFilter === 'all' || changeFilter === 'held');
-
-              const openContextFor = (
-                e: React.MouseEvent,
-                file: ChangedFile,
-                section: 'staged' | 'unstaged' | 'held'
-              ) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setRepoContextMenu(null);
-                const rect = e.currentTarget.getBoundingClientRect();
-                const rawX = e.clientX || rect.right;
-                const rawY = e.clientY || rect.bottom;
-                setContextMenu({ x: rawX, y: rawY, repo, file, section });
-              };
-
-              const stagedSelectedKey =
-                selectedChangePreset === 'head-staged'
-                  ? selectedChangeKey
-                  : selectedChangePreset !== 'staged-working' &&
-                      unstagedChanges.length === 0
-                    ? selectedChangeKey
-                    : null;
-              const unstagedSelectedKey =
-                selectedChangePreset === 'staged-working' ||
-                (selectedChangePreset !== 'head-staged' &&
-                  unstagedChanges.length > 0)
-                  ? selectedChangeKey
-                  : null;
-
-            return (
-              <div
-                key={repo.id}
-                className={`repo-group ${dropClass}`.trim()}
-              >
-                <div
-                  className={`repo-header ${isDirtyOrAhead ? 'repo-dirty' : 'repo-clean'}`}
-                  draggable={!filterText.trim() && visibleRepos.length > 1}
-                  onDragStart={(e) => {
-                    setDraggedRepoId(repo.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', repo.id);
-                  }}
-                  onDragOver={(e) => {
-                    if (!draggedRepoId || draggedRepoId === repo.id) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const position =
-                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                    setDropIndicator((prev) =>
-                      prev?.repoId === repo.id && prev.position === position
-                        ? prev
-                        : { repoId: repo.id, position }
-                    );
-                  }}
-                  onDragLeave={(e) => {
-                    if (
-                      e.relatedTarget instanceof Node &&
-                      e.currentTarget.contains(e.relatedTarget)
-                    ) {
-                      return;
-                    }
-                    setDropIndicator((prev) =>
-                      prev?.repoId === repo.id ? null : prev
-                    );
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const sourceId =
-                      draggedRepoId || e.dataTransfer.getData('text/plain');
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const position =
-                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-                    setDraggedRepoId(null);
-                    setDropIndicator(null);
-                    if (sourceId && sourceId !== repo.id) {
-                      onReorderRepo(sourceId, repo.id, position);
-                    }
-                  }}
-                  onDragEnd={() => {
-                    setDraggedRepoId(null);
-                    setDropIndicator(null);
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setContextMenu(null);
-                    const x = Math.min(e.clientX, window.innerWidth - 220);
-                    const y = Math.min(e.clientY, window.innerHeight - 190);
-                    setRepoContextMenu({ x, y, repo });
-                  }}
-                  onClick={() => toggleRepoExpand(repo.id)}
-                >
-                  {isExpanded ? (
-                    <ChevronDown size={14} style={{ flexShrink: 0 }} />
-                  ) : (
-                    <ChevronRight size={14} style={{ flexShrink: 0 }} />
-                  )}
-                  <span
-                    className="checkbox-cell"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleRepoCheck(repo);
-                    }}
-                    style={{
-                      color:
-                        allChecked || someChecked
-                          ? 'var(--accent)'
-                          : 'var(--text-muted)'
-                    }}
-                    title="Select/deselect all changes in this repo"
-                  >
-                    {allChecked ? (
-                      <CheckSquare size={14} />
-                    ) : (
-                      <Square size={14} />
-                    )}
-                  </span>
-                  <span className="repo-name" title={repo.path}>
-                    {repo.name}
-                  </span>
-                  <button
-                    type="button"
-                    className="branch-tag clickable"
-                    title={`${repo.branch} — Click to switch or create branch`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenBranchModal(repo);
-                    }}
-                  >
-                    <GitBranch size={10} />
-                    {repo.branch}
-                  </button>
-                  <RepoStar
-                    starred={starredIds.has(repo.id)}
-                    onToggle={() => onToggleStar(repo)}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="Repository details (remote URL, user, email...)"
-                    style={{ padding: 2 }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenRepoInfo(repo);
-                    }}
-                  >
-                    <Info size={12} />
-                  </button>
-                  <span style={{ flex: 1 }} />
-                  {baselineChanged && (
-                    <span
-                      className="count-pill baseline"
-                      title="HEAD moved since baseline snapshot"
-                    >
-                      new commits
-                    </span>
-                  )}
-                  {repo.ahead > 0 && (
-                    <span
-                      className="count-pill ahead"
-                      title={`${repo.ahead} unpushed commit(s)`}
-                    >
-                      ↑{repo.ahead}
-                    </span>
-                  )}
-                  {repo.behind > 0 && (
-                    <span
-                      className="count-pill behind"
-                      title={`${repo.behind} incoming commit(s) behind upstream`}
-                    >
-                      ↓{repo.behind}
-                    </span>
-                  )}
-                  {stagedChanges.length > 0 && (
-                    <span
-                      className="count-pill staged-pill"
-                      title={`${stagedChanges.length} staged change(s)`}
-                    >
-                      S:{stagedChanges.length}
-                    </span>
-                  )}
-                  {unstagedChanges.length > 0 && (
-                    <span
-                      className="count-pill unstaged-pill"
-                      title={`${unstagedChanges.length} unstaged/untracked change(s)`}
-                    >
-                      U:{unstagedChanges.length}
-                    </span>
-                  )}
-                  {heldChanges.length > 0 && (
-                    <span
-                      className="count-pill held-pill"
-                      title={`${heldChanges.length} held (do not commit)`}
-                    >
-                      H:{heldChanges.length}
-                    </span>
-                  )}
-                  {stagedChanges.length === 0 &&
-                    unstagedChanges.length === 0 &&
-                    heldChanges.length === 0 && (
-                      <span className="count-pill">0</span>
-                    )}
-                </div>
-
-                {isExpanded && showStagedSection && (
-                  <div className="change-section">
-                    <div className="change-section-header staged">
-                      <CheckCircle2 size={12} />
-                      <span>STAGED CHANGES</span>
-                      <span className="count-pill staged-pill">
-                        {stagedChanges.length}
-                      </span>
-                      <span style={{ flex: 1 }} />
-                      <button
-                        className="mini-btn"
-                        title="Unstage all staged files in this repo (moves them to Unstaged without discarding edits)"
-                        onClick={() =>
-                          void onUnstageManyFiles(
-                            repo,
-                            stagedChanges.map((c) => c.path)
-                          )
-                        }
-                      >
-                        Unstage All
-                      </button>
-                    </div>
-                    <TreeOrListRenderer
-                      items={stagedChanges}
-                      viewMode={viewMode}
-                      getKey={(c) => makeChangeKey(repo.id, c.path)}
-                      getPath={(c) => c.path}
-                      selectedKey={stagedSelectedKey}
-                      expandedDirs={expandedDirs}
-                      onToggleDir={toggleDir}
-                      dirKeyPrefix={`staged:${repo.id}`}
-                      onSelect={(c) => onSelectChange(repo, c, 'head-staged')}
-                      onItemContextMenu={(e, file) =>
-                        openContextFor(e, file, 'staged')
-                      }
-                      renderPrefix={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        const checked = checkedKeys.has(k);
-                        return (
-                          <span
-                            className="checkbox-cell"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleCheck(k);
-                            }}
-                            style={{
-                              color: checked
-                                ? 'var(--accent)'
-                                : 'var(--text-muted)'
-                            }}
-                          >
-                            {checked ? (
-                              <CheckSquare size={14} />
-                            ) : (
-                              <Square size={14} />
-                            )}
-                          </span>
-                        );
-                      }}
-                      renderSuffix={(c) => (
-                        <>
-                          <span
-                            className="state-pill state-staged"
-                            title="Staged in Git index"
-                          >
-                            S
-                          </span>
-                          {c.unstaged && (
-                            <span
-                              className="state-pill state-partial"
-                              title="Also has unstaged edits in working tree"
-                            >
-                              +W
-                            </span>
-                          )}
-                          <span className={`status-badge status-${c.indexStatus === ' ' ? c.status : c.indexStatus}`}>
-                            {c.indexStatus !== ' ' ? c.indexStatus : c.status}
-                          </span>
-                        </>
-                      )}
-                      renderActions={(c) => (
-                        <button
-                          type="button"
-                          className="mini-btn row-action-icon"
-                          title="Unstage file (keeps local edits in Unstaged)"
-                          onClick={() => void onUnstageFile(repo, c)}
-                        >
-                          −
-                        </button>
-                      )}
-                    />
-                  </div>
-                )}
-
-                {isExpanded && showUnstagedSection && (
-                  <div className="change-section">
-                    <div className="change-section-header unstaged">
-                      <CircleDot size={12} />
-                      <span>UNSTAGED CHANGES</span>
-                      <span className="count-pill unstaged-pill">
-                        {unstagedChanges.length}
-                      </span>
-                      <span style={{ flex: 1 }} />
-                      <button
-                        className="mini-btn"
-                        title="Stage all unstaged/untracked files in this repo"
-                        onClick={() =>
-                          void onStageManyFiles(
-                            repo,
-                            unstagedChanges.map((c) => c.path)
-                          )
-                        }
-                      >
-                        Stage All
-                      </button>
-                    </div>
-                    <TreeOrListRenderer
-                      items={unstagedChanges}
-                      viewMode={viewMode}
-                      getKey={(c) => makeChangeKey(repo.id, c.path)}
-                      getPath={(c) => c.path}
-                      selectedKey={unstagedSelectedKey}
-                      expandedDirs={expandedDirs}
-                      onToggleDir={toggleDir}
-                      dirKeyPrefix={`unstaged:${repo.id}`}
-                      onSelect={(c) =>
-                        onSelectChange(
-                          repo,
-                          c,
-                          c.staged ? 'staged-working' : 'head-working'
-                        )
-                      }
-                      onItemContextMenu={(e, file) =>
-                        openContextFor(e, file, 'unstaged')
-                      }
-                      renderPrefix={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        const checked = checkedKeys.has(k);
-                        return (
-                          <span
-                            className="checkbox-cell"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleCheck(k);
-                            }}
-                            style={{
-                              color: checked
-                                ? 'var(--accent)'
-                                : 'var(--text-muted)'
-                            }}
-                          >
-                            {checked ? (
-                              <CheckSquare size={14} />
-                            ) : (
-                              <Square size={14} />
-                            )}
-                          </span>
-                        );
-                      }}
-                      renderSuffix={(c) => {
-                        const wtChar = c.untracked
-                          ? '?'
-                          : c.worktreeStatus !== ' '
-                            ? c.worktreeStatus
-                            : c.status;
-                        return (
-                          <>
-                            <span
-                              className={`state-pill ${c.untracked ? 'state-untracked' : 'state-unstaged'}`}
-                              title={
-                                c.untracked
-                                  ? 'Untracked file (not in Git index)'
-                                  : 'Unstaged working tree changes'
-                              }
-                            >
-                              {c.untracked ? '?' : 'U'}
-                            </span>
-                            {c.staged && (
-                              <span
-                                className="state-pill state-partial"
-                                title="Also has staged changes in index"
-                              >
-                                +S
-                              </span>
-                            )}
-                            <span className={`status-badge status-${wtChar}`}>
-                              {wtChar}
-                            </span>
-                          </>
-                        );
-                      }}
-                      renderActions={(c) => (
-                        <button
-                          type="button"
-                          className="mini-btn row-action-icon"
-                          title="Stage file"
-                          onClick={() => void onStageFile(repo, c)}
-                        >
-                          +
-                        </button>
-                      )}
-                    />
-                  </div>
-                )}
-
-                {isExpanded && showHeldSection && (
-                  <div className="change-section held-section">
-                    <div className="change-section-header held">
-                      <Ban size={12} />
-                      <span>HELD (DO NOT COMMIT)</span>
-                      <span className="count-pill held-pill">
-                        {heldChanges.length}
-                      </span>
-                      <span style={{ flex: 1 }} />
-                      <button
-                        className="mini-btn"
-                        title="Resume all held files back to normal changes"
-                        onClick={() =>
-                          onToggleHoldMany(
-                            heldChanges.map((c) => makeChangeKey(repo.id, c.path)),
-                            false
-                          )
-                        }
-                      >
-                        Unhold All
-                      </button>
-                    </div>
-                    <TreeOrListRenderer
-                      items={heldChanges}
-                      viewMode={viewMode}
-                      getKey={(c) => makeChangeKey(repo.id, c.path)}
-                      getPath={(c) => c.path}
-                      selectedKey={selectedChangeKey}
-                      expandedDirs={expandedDirs}
-                      onToggleDir={toggleDir}
-                      dirKeyPrefix={`held:${repo.id}`}
-                      onSelect={(c) =>
-                        onSelectChange(
-                          repo,
-                          c,
-                          c.staged && !c.unstaged
-                            ? 'head-staged'
-                            : 'head-working'
-                        )
-                      }
-                      onItemContextMenu={(e, file) =>
-                        openContextFor(e, file, 'held')
-                      }
-                      renderPrefix={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        return (
-                          <span
-                            className="checkbox-cell"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleHold(k);
-                            }}
-                            style={{ color: 'var(--status-m)' }}
-                            title="Flagged as Hold / Do Not Commit (click to unhold)"
-                          >
-                            <Ban size={13} />
-                          </span>
-                        );
-                      }}
-                      renderSuffix={(c) => (
-                        <>
-                          <span
-                            className="state-pill state-held"
-                            title="Flagged as Do Not Commit"
-                          >
-                            HOLD
-                          </span>
-                          {c.staged && (
-                            <span
-                              className="state-pill state-staged"
-                              title="Warning: still staged in Git index (click Unstage to clear)"
-                            >
-                              S
-                            </span>
-                          )}
-                          <span className={`status-badge status-${c.status}`}>
-                            {c.status}
-                          </span>
-                        </>
-                      )}
-                      renderActions={(c) => {
-                        const k = makeChangeKey(repo.id, c.path);
-                        return (
-                          <button
-                            type="button"
-                            className="mini-btn row-action-icon"
-                            title="Resume / Unhold file"
-                            onClick={() => onToggleHold(k)}
-                          >
-                            <PlayCircle size={11} />
-                          </button>
-                        );
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })
+                  repo.headSha &&
+                  baselineMap[repo.id] !== repo.headSha
+              );
+              return (
+                <ChangesRepoGroup
+                  key={repo.id}
+                  repo={repo}
+                  filteredChanges={filteredChanges}
+                  stagedChanges={stagedChanges}
+                  unstagedChanges={unstagedChanges}
+                  heldChanges={heldChanges}
+                  changeFilter={changeFilter}
+                  viewMode={viewMode}
+                  isExpanded={isExpanded}
+                  selectedChangeKey={scopedSelectedKey}
+                  selectedChangePreset={
+                    scopedSelectedKey ? selectedChangePreset : undefined
+                  }
+                  checkedKeys={checkedKeys}
+                  heldKeys={heldKeys}
+                  expandedDirs={expandedDirs}
+                  baselineChanged={baselineChanged}
+                  isStarred={starredIds.has(repo.id)}
+                  canDrag={!deferredFilterText.trim() && visibleRepos.length > 1}
+                  draggedRepoId={draggedRepoId}
+                  dropPosition={
+                    dropIndicator?.repoId === repo.id
+                      ? dropIndicator.position
+                      : null
+                  }
+                  onToggleRepoExpand={toggleRepoExpand}
+                  onToggleRepoCheck={onToggleRepoCheck}
+                  onToggleCheck={onToggleCheck}
+                  onToggleHold={onToggleHold}
+                  onToggleHoldMany={onToggleHoldMany}
+                  onToggleDir={toggleDir}
+                  onToggleStar={onToggleStar}
+                  onOpenBranchModal={onOpenBranchModal}
+                  onOpenRepoInfo={onOpenRepoInfo}
+                  onSelectChange={onSelectChange}
+                  onStageFile={onStageFile}
+                  onUnstageFile={onUnstageFile}
+                  onStageManyFiles={onStageManyFiles}
+                  onUnstageManyFiles={onUnstageManyFiles}
+                  onDragStartRepo={handleDragStartRepo}
+                  onDragOverRepo={handleDragOverRepo}
+                  onDragLeaveRepo={handleDragLeaveRepo}
+                  onDropRepo={handleDropRepo}
+                  onDragEndRepo={handleDragEndRepo}
+                  onRepoContextMenu={handleRepoContextMenu}
+                  onFileContextMenu={handleFileContextMenu}
+                />
+              );
+            }
+          )
         )}
       </div>
 
@@ -2312,4 +2467,4 @@ export const ChangesSidebar: React.FC<ChangesSidebarProps> = ({
       })()}
     </div>
   );
-};
+});

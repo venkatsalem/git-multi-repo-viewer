@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { VirtualList } from './VirtualList';
 import { Copy, GitCommitHorizontal, History, X } from 'lucide-react';
 import { FileBlameResult, FileHistoryEntry, RepoSummary } from '../../shared/types';
 
@@ -11,7 +12,8 @@ interface FileHistoryModalProps {
   onClose: () => void;
 }
 
-const BLAME_VISIBLE_STEP = 5000;
+const HISTORY_LIMIT_STEPS = [100, 300, 1000, 2000];
+const BLAME_ROW_HEIGHT = 22;
 
 function formatDate(ts: number): string {
   return ts ? new Date(ts * 1000).toLocaleDateString() : '';
@@ -33,9 +35,12 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'history' | 'blame'>(initialTab);
   const [history, setHistory] = useState<FileHistoryEntry[] | null>(null);
+  const [historyLimitIdx, setHistoryLimitIdx] = useState(0);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [selectedSha, setSelectedSha] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const deferredFilter = useDeferredValue(filter);
   const [copied, setCopied] = useState<string | null>(null);
 
   const [blameRev, setBlameRev] = useState<string | undefined>(undefined);
@@ -44,25 +49,34 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
   const [blame, setBlame] = useState<FileBlameResult | null>(null);
   const [blameError, setBlameError] = useState<string | null>(null);
   const [blameLoading, setBlameLoading] = useState(false);
-  const [visibleLines, setVisibleLines] = useState(BLAME_VISIBLE_STEP);
   const [blameSha, setBlameSha] = useState<string | null>(null);
+
+  const historyLimit = HISTORY_LIMIT_STEPS[historyLimitIdx] ?? 100;
+
+  useEffect(() => {
+    setHistoryLimitIdx(0);
+    setHistory(null);
+  }, [repo.path, filePath]);
 
   useEffect(() => {
     let cancelled = false;
-    setHistory(null);
     setHistoryError(null);
+    if (historyLimitIdx > 0) setHistoryLoadingMore(true);
     window.gitViewer
-      .fileHistory(repo.path, filePath)
+      .fileHistory(repo.path, filePath, historyLimit)
       .then((h) => {
         if (!cancelled) setHistory(h);
       })
       .catch((err: unknown) => {
         if (!cancelled) setHistoryError(err instanceof Error ? err.message : 'Failed to read the history');
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoadingMore(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [repo.path, filePath]);
+  }, [repo.path, filePath, historyLimit, historyLimitIdx]);
 
   useEffect(() => {
     if (tab !== 'blame') return;
@@ -71,7 +85,6 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
     setBlame(null);
     setBlameError(null);
     setBlameSha(null);
-    setVisibleLines(BLAME_VISIBLE_STEP);
     window.gitViewer
       .fileBlame(repo.path, blamePath, blameRev)
       .then((b) => {
@@ -96,14 +109,14 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const copy = (sha: string) => {
+  const copy = useCallback((sha: string) => {
     void navigator.clipboard.writeText(sha);
     setCopied(sha);
     window.setTimeout(() => setCopied((c) => (c === sha ? null : c)), 1200);
-  };
+  }, []);
 
   const shownHistory = useMemo(() => {
-    const f = filter.trim().toLowerCase();
+    const f = deferredFilter.trim().toLowerCase();
     if (!history || !f) return history ?? [];
     return history.filter(
       (e) =>
@@ -111,10 +124,82 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
         e.author.toLowerCase().includes(f) ||
         e.shortSha.toLowerCase().includes(f)
     );
-  }, [history, filter]);
+  }, [history, deferredFilter]);
 
   const blameInfo = blame && blameSha ? blame.commits[blameSha] : null;
-  const rows = blame ? blame.lines.slice(0, visibleLines) : [];
+  const canLoadMoreHistory =
+    Boolean(history) &&
+    history!.length >= historyLimit &&
+    historyLimitIdx < HISTORY_LIMIT_STEPS.length - 1;
+  const getHistoryKey = useCallback((e: FileHistoryEntry) => e.sha, []);
+  const renderHistoryRow = useCallback(
+    (e: FileHistoryEntry) => (
+      <div
+        data-sha={e.sha}
+        className={`adv-item${selectedSha === e.sha ? ' selected' : ''}`}
+        onClick={() => setSelectedSha(e.sha)}
+      >
+        <div className="adv-item-main" style={{ cursor: 'pointer' }}>
+          <span className="sha-pill">{e.shortSha}</span>
+          <span className="adv-item-title" title={e.subject}>{e.subject}</span>
+          {e.refs.map((r) => (
+            <span key={r} className="tag-pill baseline">{r.replace(/^HEAD -> /, '')}</span>
+          ))}
+        </div>
+        <div className="adv-item-meta">
+          <span>{e.author}</span>
+          <span>{formatDate(e.timestamp)}</span>
+          <span className={`status-badge status-${e.status}`}>{e.status}</span>
+          {e.oldPath && <span title={`${e.oldPath} → ${e.path}`}>renamed from {e.oldPath}</span>}
+          <span className="adv-spacer" />
+          <button className="mini-btn" title="Show what this commit changed in the file" onClick={(ev) => { ev.stopPropagation(); onOpenDiff(e); }}>
+            Diff
+          </button>
+          <button
+            className="mini-btn"
+            title="Blame the file as of this commit"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              setBlamePath(e.path);
+              setBlameRev(e.sha);
+              setTab('blame');
+            }}
+          >
+            Blame
+          </button>
+          <button className="mini-btn" title="Copy the commit SHA" onClick={(ev) => { ev.stopPropagation(); copy(e.sha); }}>
+            <Copy size={10} /> {copied === e.sha ? 'Copied' : 'SHA'}
+          </button>
+        </div>
+      </div>
+    ),
+    [selectedSha, copied, copy, onOpenDiff]
+  );
+
+  const getBlameKey = useCallback((_: FileBlameResult['lines'][number], idx: number) => idx, []);
+  const renderBlameRow = useCallback(
+    (l: FileBlameResult['lines'][number], idx: number) => {
+      if (!blame) return null;
+      const c = blame.commits[l.sha];
+      const prev = idx > 0 ? blame.lines[idx - 1].sha : null;
+      const first = prev !== l.sha;
+      return (
+        <div
+          className={`blame-row${blameSha === l.sha ? ' selected' : ''}`}
+          style={{ background: blameSha === l.sha ? undefined : shade(l.sha) }}
+          onClick={() => setBlameSha(blameSha === l.sha ? null : l.sha)}
+          title={c ? `${c.summary} — ${c.author}` : undefined}
+        >
+          <span className="blame-sha">{first ? (c?.uncommitted ? 'uncommitted' : l.sha.slice(0, 7)) : ''}</span>
+          <span className="blame-author">{first ? c?.author : ''}</span>
+          <span className="blame-date">{first && c ? formatDate(c.timestamp) : ''}</span>
+          <span className="blame-no">{idx + 1}</span>
+          <span className="blame-code">{l.content}</span>
+        </div>
+      );
+    },
+    [blame, blameSha]
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -164,49 +249,28 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
             {history && history.length === 0 && (
               <div className="adv-hint">No commits touch this file (it may be new and uncommitted).</div>
             )}
-            <div className="adv-list" style={{ maxHeight: 'none', flex: 1 }} id="fh-history-list">
-              {shownHistory.map((e) => (
-                <div
-                  key={e.sha}
-                  data-sha={e.sha}
-                  className={`adv-item${selectedSha === e.sha ? ' selected' : ''}`}
-                  onClick={() => setSelectedSha(e.sha)}
-                >
-                  <div className="adv-item-main" style={{ cursor: 'pointer' }}>
-                    <span className="sha-pill">{e.shortSha}</span>
-                    <span className="adv-item-title" title={e.subject}>{e.subject}</span>
-                    {e.refs.map((r) => (
-                      <span key={r} className="tag-pill baseline">{r.replace(/^HEAD -> /, '')}</span>
-                    ))}
-                  </div>
-                  <div className="adv-item-meta">
-                    <span>{e.author}</span>
-                    <span>{formatDate(e.timestamp)}</span>
-                    <span className={`status-badge status-${e.status}`}>{e.status}</span>
-                    {e.oldPath && <span title={`${e.oldPath} → ${e.path}`}>renamed from {e.oldPath}</span>}
-                    <span className="adv-spacer" />
-                    <button className="mini-btn" title="Show what this commit changed in the file" onClick={(ev) => { ev.stopPropagation(); onOpenDiff(e); }}>
-                      Diff
-                    </button>
-                    <button
-                      className="mini-btn"
-                      title="Blame the file as of this commit"
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setBlamePath(e.path);
-                        setBlameRev(e.sha);
-                        setTab('blame');
-                      }}
-                    >
-                      Blame
-                    </button>
-                    <button className="mini-btn" title="Copy the commit SHA" onClick={(ev) => { ev.stopPropagation(); copy(e.sha); }}>
-                      <Copy size={10} /> {copied === e.sha ? 'Copied' : 'SHA'}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <VirtualList
+              items={shownHistory}
+              estimatedRowHeight={54}
+              overscan={15}
+              className="adv-list"
+              id="fh-history-list"
+              style={{ maxHeight: 'none', flex: 1 }}
+              getKey={getHistoryKey}
+              renderItem={renderHistoryRow}
+            />
+            {canLoadMoreHistory && (
+              <button
+                className="btn"
+                style={{ margin: '8px auto', display: 'block', flexShrink: 0 }}
+                disabled={historyLoadingMore}
+                onClick={() => setHistoryLimitIdx((i) => Math.min(HISTORY_LIMIT_STEPS.length - 1, i + 1))}
+              >
+                {historyLoadingMore
+                  ? 'Loading...'
+                  : `Load more history (up to ${HISTORY_LIMIT_STEPS[historyLimitIdx + 1]})`}
+              </button>
+            )}
           </div>
         )}
 
@@ -229,38 +293,20 @@ export const FileHistoryModal: React.FC<FileHistoryModalProps> = ({
               ) : (
                 'Current file (including uncommitted edits).'
               )}
-              {blame?.truncated && ` Showing the first ${blame.lines.length} of ${blame.totalLines} lines.`}
+              {blame?.truncated && ` Showing the first ${blame.lines.length} lines (file is larger).`}
             </div>
             {blameLoading && <div className="adv-hint">Running git blame…</div>}
             {blameError && <div className="adv-error">{blameError}</div>}
             {blame && (
-              <div className="blame-table" id="fh-blame-table">
-                {rows.map((l, idx) => {
-                  const c = blame.commits[l.sha];
-                  const prev = idx > 0 ? blame.lines[idx - 1].sha : null;
-                  const first = prev !== l.sha;
-                  return (
-                    <div
-                      key={idx}
-                      className={`blame-row${blameSha === l.sha ? ' selected' : ''}`}
-                      style={{ background: blameSha === l.sha ? undefined : shade(l.sha) }}
-                      onClick={() => setBlameSha(blameSha === l.sha ? null : l.sha)}
-                      title={c ? `${c.summary} — ${c.author}` : undefined}
-                    >
-                      <span className="blame-sha">{first ? (c?.uncommitted ? 'uncommitted' : l.sha.slice(0, 7)) : ''}</span>
-                      <span className="blame-author">{first ? c?.author : ''}</span>
-                      <span className="blame-date">{first && c ? formatDate(c.timestamp) : ''}</span>
-                      <span className="blame-no">{idx + 1}</span>
-                      <span className="blame-code">{l.content}</span>
-                    </div>
-                  );
-                })}
-                {blame.lines.length > visibleLines && (
-                  <button className="btn" style={{ margin: 8 }} onClick={() => setVisibleLines((n) => n + BLAME_VISIBLE_STEP)}>
-                    Show {Math.min(BLAME_VISIBLE_STEP, blame.lines.length - visibleLines)} more lines
-                  </button>
-                )}
-              </div>
+              <VirtualList
+                items={blame.lines}
+                rowHeight={BLAME_ROW_HEIGHT}
+                overscan={30}
+                className="blame-table"
+                id="fh-blame-table"
+                getKey={getBlameKey}
+                renderItem={renderBlameRow}
+              />
             )}
             {blame && (
               <div className="adv-hint" id="fh-blame-info" style={{ minHeight: 18 }}>

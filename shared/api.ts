@@ -41,6 +41,7 @@ import type {
   StashRef,
   SyncRepoOptions,
   TagListResult,
+  WorkspaceChangedPayload,
   WorkspaceScanResult,
 } from "./types";
 
@@ -173,7 +174,7 @@ export interface GitViewerApi {
   stashPop: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
   stashDrop: (repoPath: string, stash: StashRef) => Promise<GitOpResult>;
   stashShow: (repoPath: string, stash: StashRef) => Promise<string>;
-  onWorkspaceChanged: (callback: () => void) => () => void;
+  onWorkspaceChanged: (callback: (payload: WorkspaceChangedPayload) => void) => () => void;
   onScanProgress: (
     callback: (payload: {
       rootPath: string;
