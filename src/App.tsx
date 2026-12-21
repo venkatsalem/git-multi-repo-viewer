@@ -2964,6 +2964,14 @@ export const App: React.FC = () => {
         <div className="main-workspace">
         <div className="activity-rail">
           <button
+            className={`rail-btn ${sidebarOpen && activeTab === 'files' ? 'active' : ''}`}
+            onClick={() => handleRailTabClick('files')}
+            title="File Explorer (Browse & Pick Files to Compare)"
+          >
+            <FolderTree size={18} />
+          </button>
+
+          <button
             className={`rail-btn ${sidebarOpen && activeTab === 'changes' ? 'active' : ''}`}
             onClick={() => handleRailTabClick('changes')}
             title="Changes / Commit Window (All Nested Repos)"
@@ -2974,14 +2982,6 @@ export const App: React.FC = () => {
                 {totals.dirtyFiles > 99 ? '99+' : totals.dirtyFiles}
               </span>
             )}
-          </button>
-
-          <button
-            className={`rail-btn ${sidebarOpen && activeTab === 'files' ? 'active' : ''}`}
-            onClick={() => handleRailTabClick('files')}
-            title="File Explorer (Browse & Pick Files to Compare)"
-          >
-            <FolderTree size={18} />
           </button>
 
           <button
