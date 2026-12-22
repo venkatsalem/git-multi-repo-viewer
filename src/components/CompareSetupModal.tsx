@@ -1,10 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderTree, GitBranch, GitCompare, History, X } from 'lucide-react';
-import { BranchEntry, BranchListResult, FileEntry, RepoSummary } from '../../shared/types';
+import { FileEntry, RepoSummary } from '../../shared/types';
 import type { CompareSlot } from './DiffPane';
-import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
+import { BranchPicker, BranchPickerEntry } from './BranchPicker';
+import { useRepoBranches } from './useRepoBranches';
 
-const NO_BRANCHES: BranchEntry[] = [];
+let compareSetupSessionCounter = 0;
+
+function nextCompareSetupSession(): number {
+  compareSetupSessionCounter += 1;
+  return compareSetupSessionCounter;
+}
 
 export interface CompareSetupSeed {
   mode: 'branches' | 'file';
@@ -73,8 +79,9 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
   const [selectedRepoId, setSelectedRepoId] = useState<string>(
     () => initialRepo?.id ?? ''
   );
-  const [branches, setBranches] = useState<BranchListResult | null>(null);
-  const [loadingBranches, setLoadingBranches] = useState(false);
+  // Fresh branch cache key per modal open so the list is never stale.
+  const [branchSessionKey, setBranchSessionKey] = useState(nextCompareSetupSession);
+  const wasOpenRef = useRef(open);
 
   // Branch vs Branch state ("" baseBranch means HEAD / current branch)
   const [baseBranch, setBaseBranch] = useState<string>(
@@ -109,54 +116,105 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
     [repos, selectedRepoId]
   );
 
+  // Refresh branches each time the modal opens; closed modal does not fetch.
   useEffect(() => {
-    if (!open || !selectedRepo) {
-      setBranches(null);
-      return;
+    if (open && !wasOpenRef.current) {
+      setBranchSessionKey(nextCompareSetupSession());
     }
-    let cancelled = false;
-    setBranches(null);
-    setLoadingBranches(true);
-    void window.gitViewer
-      .getRepoBranches(selectedRepo.path)
-      .then((res) => {
-        if (cancelled) return;
-        setBranches(res);
-        setRightRefValue((prev) => {
-          if (prev && prev !== 'working') return prev;
-          if (initialSeed?.mode === 'file') {
-            const firstLocal = res.local.find((b) => b.name !== res.current);
-            const firstRemote = res.remote[0];
-            const best = firstLocal?.name || firstRemote?.name;
-            return best ? `ref:${best}` : 'working';
-          }
-          return prev;
-        });
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingBranches(false);
-      });
+    wasOpenRef.current = open;
+  }, [open]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [open, selectedRepo?.path, initialSeed?.mode]);
+  const repoPath = open && selectedRepo ? selectedRepo.path : null;
+  const {
+    current: branchesCurrent,
+    local: localBranches,
+    remote: remoteBranches,
+    remoteLoaded: remoteBranchesLoaded,
+    loading: branchesLoading
+  } = useRepoBranches(repoPath, branchSessionKey);
+
+  // Default the file-compare right side to the first other branch once known.
+  useEffect(() => {
+    if (!open || !selectedRepo) return;
+    if (initialSeed?.mode !== 'file') return;
+    if (branchesLoading) return;
+    if (!branchesCurrent && localBranches.length === 0) return;
+    setRightRefValue((prev) => {
+      if (prev && prev !== 'working') return prev;
+      const firstLocal = localBranches.find((b) => b.name !== branchesCurrent);
+      const firstRemote = remoteBranches[0];
+      const best = firstLocal?.name || firstRemote?.name;
+      return best ? `ref:${best}` : 'working';
+    });
+  }, [
+    open,
+    selectedRepo,
+    initialSeed?.mode,
+    branchesLoading,
+    branchesCurrent,
+    localBranches,
+    remoteBranches
+  ]);
 
   // Keep targetBranch synced to a valid available branch whenever branches or baseBranch updates
   useEffect(() => {
-    if (!branches || !selectedRepo) return;
-    const effectiveBase = baseBranch || branches.current || selectedRepo.branch;
+    if (!open || !selectedRepo || branchesLoading) return;
+    if (!branchesCurrent && localBranches.length === 0) return;
+    const effectiveBase = baseBranch || branchesCurrent || selectedRepo.branch;
     const existsInBranches =
       targetBranch &&
       targetBranch !== effectiveBase &&
-      (branches.local.some((b) => b.name === targetBranch) ||
-        branches.remote.some((b) => b.name === targetBranch));
+      (localBranches.some((b) => b.name === targetBranch) ||
+        remoteBranches.some((b) => b.name === targetBranch));
     if (existsInBranches) return;
+    if (
+      targetBranch &&
+      !remoteBranchesLoaded &&
+      targetBranch !== effectiveBase
+    ) {
+      // Keep a seeded remote target until remote branches are loaded.
+      return;
+    }
 
-    const firstLocal = branches.local.find((b) => b.name !== effectiveBase);
-    const firstRemote = branches.remote.find((b) => b.name !== effectiveBase);
+    const firstLocal = localBranches.find((b) => b.name !== effectiveBase);
+    const firstRemote = remoteBranches.find((b) => b.name !== effectiveBase);
     setTargetBranch(firstLocal?.name || firstRemote?.name || '');
-  }, [branches, baseBranch, targetBranch, selectedRepo]);
+  }, [
+    open,
+    selectedRepo,
+    branchesLoading,
+    branchesCurrent,
+    localBranches,
+    remoteBranches,
+    remoteBranchesLoaded,
+    baseBranch,
+    targetBranch
+  ]);
+
+  const baseFixedEntries = useMemo<BranchPickerEntry[]>(
+    () => [
+      {
+        value: '',
+        label: `Current: ${selectedRepo?.branch ?? 'HEAD'} (HEAD)`
+      }
+    ],
+    [selectedRepo?.branch]
+  );
+
+  const refFixedEntries = useMemo<BranchPickerEntry[]>(
+    () =>
+      selectedRepo
+        ? [
+            {
+              value: 'HEAD',
+              label: `Current Branch (HEAD: ${selectedRepo.branch})`
+            },
+            { value: 'working', label: 'Working Tree (Local edits)' },
+            { value: 'staged', label: 'Staged (Index)' }
+          ]
+        : [],
+    [selectedRepo]
+  );
 
   useEffect(() => {
     if (!open || !selectedRepo) {
@@ -186,57 +244,32 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
     return repoFiles.filter((f) => f.path.toLowerCase().includes(q));
   }, [repoFiles, fileQuery]);
 
-  const remoteBranchView = useRecentBranches(branches?.remote ?? NO_BRANCHES, {
-    keep: [
-      baseBranch,
-      targetBranch,
-      leftRefValue.startsWith('ref:') ? leftRefValue.slice(4) : '',
-      rightRefValue.startsWith('ref:') ? rightRefValue.slice(4) : ''
-    ]
-  });
-  const pickBranchOr = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!remoteBranchView.consumeSelectValue(e.target.value)) setter(e.target.value);
-  };
-
   if (!open) return null;
 
-  const effectiveBaseName = baseBranch || branches?.current || selectedRepo?.branch || 'HEAD';
-  const localTargets =
-    branches?.local.filter((b) => b.name !== effectiveBaseName) ?? [];
-  const remoteTargets =
-    remoteBranchView.shown.filter((b) => b.name !== effectiveBaseName);
-  const hasAnyTargetBranch =
-    localTargets.length > 0 || remoteTargets.length > 0 || remoteBranchView.hiddenCount > 0;
+  const effectiveBaseName =
+    baseBranch || branchesCurrent || selectedRepo?.branch || 'HEAD';
+  const localTargets = localBranches.filter(
+    (b) => b.name !== effectiveBaseName
+  );
+  const remoteTargets = remoteBranches.filter(
+    (b) => b.name !== effectiveBaseName
+  );
+  const branchesReady =
+    !branchesLoading && (branchesCurrent !== '' || localBranches.length > 0);
+  const noOtherBranches =
+    branchesReady &&
+    localTargets.length === 0 &&
+    remoteBranchesLoaded &&
+    remoteTargets.length === 0;
+  const targetPlaceholder = branchesLoading
+    ? 'Loading branches...'
+    : noOtherBranches
+      ? 'No other branches in this repo'
+      : 'Select target branch';
   const branchCompareReady = Boolean(
     selectedRepo && targetBranch && targetBranch !== effectiveBaseName
   );
   const fileCompareReady = Boolean(selectedRepo && selectedFilePath.trim());
-
-  const renderRefOptions = (repo: RepoSummary) => (
-    <>
-      <option value="HEAD">Current Branch (HEAD: {repo.branch})</option>
-      <option value="working">Working Tree (Local edits)</option>
-      <option value="staged">Staged (Index)</option>
-      {branches && branches.local.length > 0 && (
-        <optgroup label="Local Branches (recent first)">
-          {branches.local.map((b) => (
-            <option key={`l:${b.name}`} value={`ref:${b.name}`}>
-              branch: {b.name}
-              {b.relativeDate ? ` (${b.relativeDate})` : ''}
-            </option>
-          ))}
-        </optgroup>
-      )}
-      {branches && (
-        <RemoteBranchOptions
-          view={remoteBranchView}
-          keyPrefix="r"
-          valuePrefix="ref:"
-          labelPrefix="remote: "
-        />
-      )}
-    </>
-  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -316,61 +349,30 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
               >
                 <label className="settings-field">
                   <span>Base / Current Branch (Left)</span>
-                  <select
-                    className="compare-select"
-                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  <BranchPicker
+                    repoPath={selectedRepo.path}
                     value={baseBranch}
-                    disabled={loadingBranches}
-                    onChange={pickBranchOr(setBaseBranch)}
-                  >
-                    <option value="">
-                      Current: {selectedRepo.branch} (HEAD)
-                    </option>
-                    {branches && branches.local.length > 0 && (
-                      <optgroup label="Local Branches (recent first)">
-                        {branches.local.map((b) => (
-                          <option key={`bl:${b.name}`} value={b.name}>
-                            {b.name}
-                            {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {branches && <RemoteBranchOptions view={remoteBranchView} keyPrefix="br" />}
-                  </select>
+                    onChange={setBaseBranch}
+                    fixedEntries={baseFixedEntries}
+                    placeholder="Select base branch"
+                    disabled={branchesLoading}
+                    refreshKey={branchSessionKey}
+                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  />
                 </label>
 
                 <label className="settings-field">
                   <span>Target Branch (Right)</span>
-                  <select
-                    className="compare-select"
-                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  <BranchPicker
+                    repoPath={selectedRepo.path}
                     value={targetBranch}
-                    disabled={loadingBranches}
-                    onChange={pickBranchOr(setTargetBranch)}
-                  >
-                    {!branches && <option value="">Loading branches...</option>}
-                    {branches && !hasAnyTargetBranch && (
-                      <option value="">No other branches in this repo</option>
-                    )}
-                    {branches && localTargets.length > 0 && (
-                      <optgroup label="Local Branches (recent first)">
-                        {localTargets.map((b) => (
-                          <option key={`tl:${b.name}`} value={b.name}>
-                            {b.name}
-                            {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {branches && (
-                      <RemoteBranchOptions
-                        view={remoteBranchView}
-                        keyPrefix="tr"
-                        exclude={effectiveBaseName}
-                      />
-                    )}
-                  </select>
+                    onChange={setTargetBranch}
+                    exclude={effectiveBaseName}
+                    placeholder={targetPlaceholder}
+                    disabled={branchesLoading}
+                    refreshKey={branchSessionKey}
+                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  />
                 </label>
               </div>
 
@@ -426,26 +428,30 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
               >
                 <label className="settings-field">
                   <span>Left (A)</span>
-                  <select
-                    className="compare-select"
-                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  <BranchPicker
+                    repoPath={selectedRepo.path}
                     value={leftRefValue}
-                    onChange={pickBranchOr(setLeftRefValue)}
-                  >
-                    {renderRefOptions(selectedRepo)}
-                  </select>
+                    onChange={setLeftRefValue}
+                    fixedEntries={refFixedEntries}
+                    valuePrefix="ref:"
+                    placeholder="Select ref"
+                    refreshKey={branchSessionKey}
+                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  />
                 </label>
 
                 <label className="settings-field">
                   <span>Right (B)</span>
-                  <select
-                    className="compare-select"
-                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  <BranchPicker
+                    repoPath={selectedRepo.path}
                     value={rightRefValue}
-                    onChange={pickBranchOr(setRightRefValue)}
-                  >
-                    {renderRefOptions(selectedRepo)}
-                  </select>
+                    onChange={setRightRefValue}
+                    fixedEntries={refFixedEntries}
+                    valuePrefix="ref:"
+                    placeholder="Select ref"
+                    refreshKey={branchSessionKey}
+                    style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
+                  />
                 </label>
               </div>
             </>

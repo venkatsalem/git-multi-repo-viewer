@@ -2,8 +2,8 @@ import { ContextMenu } from './ContextMenu';
 import { StarredOnlyButton } from './StarControls';
 import { PushPreviewDialog } from './PushPreviewDialog';
 import { VirtualList } from './VirtualList';
-import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { BranchPicker, BranchPickerEntry } from './BranchPicker';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Copy,
@@ -24,8 +24,6 @@ import {
   Upload
 } from 'lucide-react';
 import {
-  BranchEntry,
-  BranchListResult,
   CommitFileChange,
   CommitInfo,
   PushResultItem,
@@ -196,7 +194,6 @@ function buildPushPlan(
 }
 
 const COMMIT_PAGE_SIZE = 100;
-const NO_BRANCHES: BranchEntry[] = [];
 
 function formatRelativeTime(tsSeconds: number): string {
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - tsSeconds));
@@ -204,6 +201,43 @@ function formatRelativeTime(tsSeconds: number): string {
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
+/** Searches every repository's history in parallel and merges newest first. */
+async function searchCommitsAcrossRepos(
+  repoList: RepoSummary[],
+  text: string
+): Promise<CommitInfo[]> {
+  const lists = await Promise.all(
+    repoList.map((repo) =>
+      window.gitViewer
+        .searchRepoCommits(
+          {
+            id: repo.id,
+            name: repo.name,
+            path: repo.path,
+            ahead: repo.ahead
+          },
+          undefined,
+          { text },
+          COMMIT_PAGE_SIZE,
+          0
+        )
+        .catch(() => [] as CommitInfo[])
+    )
+  );
+  const seen = new Set<string>();
+  const merged: CommitInfo[] = [];
+  for (const list of lists) {
+    for (const commit of list) {
+      const key = `${commit.repoId}::${commit.sha}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(commit);
+    }
+  }
+  merged.sort((a, b) => b.timestamp - a.timestamp);
+  return merged;
 }
 
 interface CommitRowProps {
@@ -310,9 +344,6 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
 }) => {
   const [selectedRepoId, setSelectedRepoId] = useState<string>('ALL');
   const [selectedBranchRef, setSelectedBranchRef] = useState<string>('');
-  const [repoBranches, setRepoBranches] = useState<BranchListResult | null>(
-    null
-  );
   const [branchCommits, setBranchCommits] = useState<CommitInfo[]>([]);
   const [loadingBranchCommits, setLoadingBranchCommits] = useState(false);
   const [checkedCommitKeys, setCheckedCommitKeys] = useState<Set<string>>(
@@ -327,7 +358,17 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
   } | null>(null);
   const [filterMode, setFilterMode] = useState<CommitFilterMode>('all');
   const [searchText, setSearchText] = useState('');
-  const deferredSearchText = useDeferredValue(searchText);
+  const [debouncedSearchText, setDebouncedSearchText] = useState('');
+  const [searchResults, setSearchResults] = useState<CommitInfo[]>([]);
+  const [searchResultScope, setSearchResultScope] = useState('');
+  const [searchSkip, setSearchSkip] = useState(0);
+  const [searchExhausted, setSearchExhausted] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [loadingMoreSearch, setLoadingMoreSearch] = useState(false);
+  const searchRequestIdRef = useRef(0);
+  const reposRef = useRef(repos);
+  reposRef.current = repos;
   const [commitFiles, setCommitFiles] = useState<CommitFileChange[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
@@ -368,17 +409,6 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
     setSelectedBranchRef('');
     setCheckedCommitKeys(new Set());
     setPendingPush(null);
-    if (!selectedRepo) {
-      setRepoBranches(null);
-      return;
-    }
-    let cancelled = false;
-    void window.gitViewer.getRepoBranches(selectedRepo.path).then((res) => {
-      if (!cancelled) setRepoBranches(res);
-    });
-    return () => {
-      cancelled = true;
-    };
   }, [selectedRepo?.path]);
 
   useEffect(() => {
@@ -437,9 +467,111 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
     };
   }, [selectedCommit]);
 
-  const remoteBranchView = useRecentBranches(repoBranches?.remote ?? NO_BRANCHES, {
-    keep: [selectedBranchRef]
-  });
+  const branchFixedEntries = useMemo<BranchPickerEntry[]>(
+    () =>
+      selectedRepo
+        ? [
+            { value: '', label: `Current Branch (${selectedRepo.branch})` },
+            { value: '--all', label: 'All Branches (--all)' }
+          ]
+        : [],
+    [selectedRepo]
+  );
+
+  const handleBranchRefChange = useCallback((next: string) => {
+    setSelectedBranchRef(next);
+    setCheckedCommitKeys(new Set());
+  }, []);
+
+  const trimmedSearchText = searchText.trim();
+  const isSearchMode = trimmedSearchText.length > 0;
+  const searchScope = `${trimmedSearchText}\u0000${selectedRepoKey}\u0000${selectedBranchRef}\u0000${branchRefreshTick}`;
+  const searchScopeRef = useRef(searchScope);
+  searchScopeRef.current = searchScope;
+
+  // Wait 300 ms after the last keystroke before searching the backend.
+  useEffect(() => {
+    const q = searchText.trim();
+    if (!q) {
+      setDebouncedSearchText('');
+      return;
+    }
+    const handle = setTimeout(() => setDebouncedSearchText(q), 300);
+    return () => clearTimeout(handle);
+  }, [searchText]);
+
+  // Whole-history search: reset and refetch whenever the debounced query, the
+  // selected repository, the selected branch or the refresh tick changes. The
+  // request token plus the scope key keep a slow response for an older query
+  // from ever being applied to the current view.
+  useEffect(() => {
+    const token = searchRequestIdRef.current + 1;
+    searchRequestIdRef.current = token;
+    let cancelled = false;
+    setSearchResults([]);
+    setSearchSkip(0);
+    setSearchExhausted(false);
+    setSearchError(null);
+    setLoadingMoreSearch(false);
+    if (!debouncedSearchText) {
+      setSearchResultScope('');
+      setSearchLoading(false);
+      return;
+    }
+    const scope = `${debouncedSearchText}\u0000${selectedRepoKey}\u0000${selectedBranchRef}\u0000${branchRefreshTick}`;
+    const repoList = reposRef.current;
+    const activeRepo = selectedRepoKey
+      ? repoList.find((r) => r.id === selectedRepoKey) ?? null
+      : null;
+    if (selectedRepoKey && !activeRepo) {
+      setSearchResultScope(scope);
+      setSearchLoading(false);
+      return;
+    }
+    setSearchLoading(true);
+    void (async () => {
+      try {
+        const results = activeRepo
+          ? await window.gitViewer.searchRepoCommits(
+              {
+                id: activeRepo.id,
+                name: activeRepo.name,
+                path: activeRepo.path,
+                ahead: activeRepo.ahead
+              },
+              selectedBranchRef || undefined,
+              { text: debouncedSearchText },
+              COMMIT_PAGE_SIZE,
+              0
+            )
+          : await searchCommitsAcrossRepos(repoList, debouncedSearchText);
+        if (cancelled || searchRequestIdRef.current !== token) return;
+        setSearchResults(results);
+        setSearchSkip(COMMIT_PAGE_SIZE);
+        setSearchExhausted(
+          activeRepo ? results.length < COMMIT_PAGE_SIZE : false
+        );
+        setSearchResultScope(scope);
+        setSearchLoading(false);
+      } catch (err) {
+        if (cancelled || searchRequestIdRef.current !== token) return;
+        setSearchResults([]);
+        setSearchExhausted(true);
+        setSearchError(err instanceof Error ? err.message : String(err));
+        setSearchResultScope(scope);
+        setSearchLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchText, selectedRepoKey, selectedBranchRef, branchRefreshTick]);
+
+  const searchCompleted =
+    isSearchMode &&
+    debouncedSearchText === trimmedSearchText &&
+    searchResultScope === searchScope &&
+    !searchLoading;
 
   const [olderCommits, setOlderCommits] = useState<CommitInfo[]>([]);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -493,8 +625,64 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
     }
   };
 
+  const loadMoreSearchResults = async () => {
+    if (
+      !selectedRepo ||
+      !searchCompleted ||
+      searchExhausted ||
+      loadingMoreSearch
+    ) {
+      return;
+    }
+    const scope = searchScope;
+    const token = searchRequestIdRef.current + 1;
+    searchRequestIdRef.current = token;
+    const skip = searchSkip;
+    setLoadingMoreSearch(true);
+    try {
+      const page = await window.gitViewer.searchRepoCommits(
+        {
+          id: selectedRepo.id,
+          name: selectedRepo.name,
+          path: selectedRepo.path,
+          ahead: selectedRepo.ahead
+        },
+        selectedBranchRef || undefined,
+        { text: debouncedSearchText },
+        COMMIT_PAGE_SIZE,
+        skip
+      );
+      if (
+        searchRequestIdRef.current !== token ||
+        searchScopeRef.current !== scope
+      ) {
+        return;
+      }
+      setSearchResults((prev) => {
+        const seen = new Set(prev.map((c) => `${c.repoId}::${c.sha}`));
+        return [
+          ...prev,
+          ...page.filter((c) => !seen.has(`${c.repoId}::${c.sha}`))
+        ];
+      });
+      setSearchSkip(skip + COMMIT_PAGE_SIZE);
+      if (page.length < COMMIT_PAGE_SIZE) setSearchExhausted(true);
+    } catch (err) {
+      if (
+        searchRequestIdRef.current !== token ||
+        searchScopeRef.current !== scope
+      ) {
+        return;
+      }
+      setSearchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (searchRequestIdRef.current === token) {
+        setLoadingMoreSearch(false);
+      }
+    }
+  };
+
   const filteredCommits = useMemo(() => {
-    const q = deferredSearchText.trim().toLowerCase();
     return sourceCommits.filter((c) => {
       if (selectedRepoId !== 'ALL' && c.repoId !== selectedRepoId) return false;
       if (filterMode === 'unpushed' && !c.unpushed) return false;
@@ -505,27 +693,24 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
       ) {
         return false;
       }
-      if (q) {
-        return (
-          c.subject.toLowerCase().includes(q) ||
-          c.shortSha.toLowerCase().includes(q) ||
-          c.repoName.toLowerCase().includes(q) ||
-          c.author.toLowerCase().includes(q)
-        );
-      }
       return true;
     });
-  }, [
-    sourceCommits,
-    selectedRepoId,
-    filterMode,
-    baselineTimestamp,
-    deferredSearchText
-  ]);
+  }, [sourceCommits, selectedRepoId, filterMode, baselineTimestamp]);
+
+  // Checked commits and push plans must also resolve commits that only came
+  // back from a whole-history search.
+  const knownCommits = useMemo(() => {
+    if (searchResults.length === 0) return sourceCommits;
+    const seen = new Set(sourceCommits.map((c) => `${c.repoId}::${c.sha}`));
+    const extra = searchResults.filter(
+      (c) => !seen.has(`${c.repoId}::${c.sha}`)
+    );
+    return extra.length === 0 ? sourceCommits : [...sourceCommits, ...extra];
+  }, [sourceCommits, searchResults]);
 
   const checkedCommitsByRepo = useMemo(() => {
     const map = new Map<string, CommitInfo[]>();
-    for (const c of sourceCommits) {
+    for (const c of knownCommits) {
       const k = `${c.repoId}::${c.sha}`;
       if (!checkedCommitKeys.has(k)) continue;
       const list = map.get(c.repoPath) ?? [];
@@ -536,24 +721,24 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
       list.sort((a, b) => a.timestamp - b.timestamp);
     }
     return map;
-  }, [sourceCommits, checkedCommitKeys]);
+  }, [knownCommits, checkedCommitKeys]);
 
   const checkedCommitCount = checkedCommitKeys.size;
 
   const checkedUnpushedCommits = useMemo(() => {
     const list: CommitInfo[] = [];
-    for (const c of sourceCommits) {
+    for (const c of knownCommits) {
       if (!c.unpushed) continue;
       if (checkedCommitKeys.has(`${c.repoId}::${c.sha}`)) {
         list.push(c);
       }
     }
     return list;
-  }, [sourceCommits, checkedCommitKeys]);
+  }, [knownCommits, checkedCommitKeys]);
 
   const checkedPushPlan = useMemo(
-    () => buildPushPlan(checkedUnpushedCommits, sourceCommits, repos),
-    [checkedUnpushedCommits, sourceCommits, repos]
+    () => buildPushPlan(checkedUnpushedCommits, knownCommits, repos),
+    [checkedUnpushedCommits, knownCommits, repos]
   );
 
   const checkedPushTotalCount = useMemo(
@@ -694,7 +879,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
 
   const handlePushSingleCommit = useCallback(
     (c: CommitInfo) => {
-      const plan = buildPushPlan([c], sourceCommits, repos);
+      const plan = buildPushPlan([c], knownCommits, repos);
       if (plan.length === 0 || isPushing) return;
       setPendingPush({
         targets: plan.map((item) => ({
@@ -706,7 +891,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
         clearCheckedOnSuccess: false
       });
     },
-    [sourceCommits, repos, isPushing]
+    [knownCommits, repos, isPushing]
   );
 
   const getCommitKey = useCallback((c: CommitInfo) => `${c.repoId}::${c.sha}`, []);
@@ -895,39 +1080,22 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
           ))}
         </select>
 
-        {selectedRepo && repoBranches && (
+        {selectedRepo && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             <GitBranch
               size={13}
               style={{ color: 'var(--text-secondary)', flexShrink: 0 }}
             />
-            <select
-              className="compare-select"
-              style={{ flex: 1, maxWidth: '100%' }}
+            <BranchPicker
+              repoPath={selectedRepo.path}
               value={selectedBranchRef}
-              onChange={(e) => {
-                if (remoteBranchView.consumeSelectValue(e.target.value)) return;
-                setSelectedBranchRef(e.target.value);
-                setCheckedCommitKeys(new Set());
-              }}
+              onChange={handleBranchRefChange}
+              fixedEntries={branchFixedEntries}
+              placeholder="Current Branch"
               title="Browse commits on another branch without checking it out"
-            >
-              <option value="">
-                Current Branch ({selectedRepo.branch})
-              </option>
-              <option value="--all">All Branches (--all)</option>
-              {repoBranches.local.length > 0 && (
-                <optgroup label="Local Branches (recent first)">
-                  {repoBranches.local.map((b) => (
-                    <option key={`l:${b.name}`} value={b.name}>
-                      {b.name}
-                      {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <RemoteBranchOptions view={remoteBranchView} keyPrefix="r" />
-            </select>
+              refreshKey={branchRefreshTick}
+              style={{ flex: 1, maxWidth: '100%' }}
+            />
           </div>
         )}
 
@@ -967,7 +1135,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
         <input
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
-          placeholder="Search commits, SHA, repo, author..."
+          placeholder="Search all commits (message or author)…"
         />
       </div>
 
@@ -1066,8 +1234,52 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
       )}
 
       <div className="split-vertical">
-        {(loadingCommits || loadingBranchCommits) &&
-        filteredCommits.length === 0 ? (
+        {isSearchMode ? (
+          !searchCompleted ? (
+            <div className="split-top">
+              <div className="empty-state">Searching…</div>
+            </div>
+          ) : searchError ? (
+            <div className="split-top">
+              <div className="empty-state">Search failed: {searchError}</div>
+            </div>
+          ) : searchResults.length === 0 ? (
+            <div className="split-top">
+              <div className="empty-state">No matching commits found.</div>
+            </div>
+          ) : (
+            <VirtualList
+              items={searchResults}
+              estimatedRowHeight={58}
+              overscan={15}
+              className="split-top"
+              getKey={getCommitKey}
+              renderItem={renderCommitRow}
+              footer={
+                <div className="commit-load-more">
+                  {!selectedRepo ? (
+                    <span>Select a repository to load more results.</span>
+                  ) : searchExhausted ? (
+                    <span>No older matching commits.</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      disabled={loadingMoreSearch}
+                      onClick={() => void loadMoreSearchResults()}
+                      title={`Load the next ${COMMIT_PAGE_SIZE} older matching commits for ${selectedRepo.name}`}
+                    >
+                      {loadingMoreSearch
+                        ? 'Loading...'
+                        : `Load next ${COMMIT_PAGE_SIZE} older commits`}
+                    </button>
+                  )}
+                </div>
+              }
+            />
+          )
+        ) : (loadingCommits || loadingBranchCommits) &&
+          filteredCommits.length === 0 ? (
           <div className="split-top">
             <div className="empty-state">Loading commits...</div>
           </div>

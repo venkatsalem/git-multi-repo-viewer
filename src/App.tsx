@@ -3351,6 +3351,10 @@ export const App: React.FC = () => {
               handleOpenBranchCompare(repo, targetBranch)
             }
             onClose={() => setBranchTargetRepo(null)}
+            onNotify={showToast}
+            onRefresh={(r) => {
+              void refreshRepos([r.path]);
+            }}
           />
         )}
 

@@ -1876,6 +1876,26 @@ textarea {
   gap: 6px;
 }
 
+.branch-force-banner.success {
+  background: rgba(89, 179, 114, 0.1);
+  border-color: rgba(89, 179, 114, 0.4);
+}
+
+.branch-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 4px 6px;
+  flex-shrink: 0;
+}
+
+.branch-list-heading .workspace-dropdown-label {
+  padding: 0;
+  flex: 1;
+  min-width: 0;
+}
+
 .cherry-pick-bar {
   display: flex;
   align-items: center;
@@ -2401,4 +2421,197 @@ textarea.adv-input {
 
 .push-repo-line .update-repo-row {
   border-bottom: none;
+}
+
+/* ---- Searchable branch picker ------------------------------------------- */
+
+.branch-picker-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 0.923rem;
+  color: var(--text-primary);
+  min-width: 0;
+  max-width: 220px;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+}
+
+.branch-picker-field:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.branch-picker-field:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.branch-picker-field:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.branch-picker-field-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-picker-field-date {
+  color: var(--text-muted);
+  font-size: 0.808rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.branch-picker-field-placeholder {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-picker-caret {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.branch-picker-popover {
+  position: fixed;
+  z-index: 270;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.branch-picker-switch {
+  display: flex;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.branch-picker-switch button {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 3px 7px;
+  border-radius: 3px;
+  font-size: 0.885rem;
+  cursor: pointer;
+}
+
+.branch-picker-switch button.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.branch-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.branch-picker-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 0.923rem;
+  color: var(--text-primary);
+}
+
+.branch-picker-list-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.branch-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.branch-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 0.923rem;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.branch-picker-row.highlighted {
+  background: var(--bg-hover);
+}
+
+.branch-picker-row.selected {
+  background: var(--bg-selected);
+}
+
+.branch-picker-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-picker-row-date {
+  color: var(--text-muted);
+  font-size: 0.808rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.branch-picker-tag {
+  font-size: 0.731rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.branch-picker-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 10px;
+  color: var(--text-secondary);
+  font-size: 0.885rem;
+  text-align: center;
 }

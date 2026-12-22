@@ -729,58 +729,45 @@ fn get_repo_commits_sync(
     get_repo_commits_sync_paged(repo, limit, branch_ref, None)
 }
 
-fn get_repo_commits_sync_paged(
-    repo: RepoRefArg,
-    limit: Option<usize>,
-    branch_ref: Option<String>,
-    skip: Option<usize>,
-) -> Vec<CommitInfo> {
-    let lim = limit.unwrap_or(60).to_string();
-    let format = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%D%x1f%s%x1f%b%x1e";
-    let mut args = vec![
-        "log".to_string(),
-        "-n".to_string(),
-        lim,
-        "--date-order".to_string(),
-        format.to_string(),
-    ];
-    if let Some(n) = skip.filter(|n| *n > 0) {
-        args.push(format!("--skip={}", n));
-    }
-    if let Some(ref br) = branch_ref {
+const COMMIT_LOG_FORMAT: &str =
+    "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%D%x1f%s%x1f%b%x1e";
+
+fn append_branch_ref_args(args: &mut Vec<String>, branch_ref: Option<&str>) -> bool {
+    if let Some(br) = branch_ref {
         let trimmed = br.trim();
         if trimmed == "--all" {
             args.push("--all".to_string());
         } else if !trimmed.is_empty() {
             let Ok(safe) = assert_safe_ref(trimmed, "branch ref") else {
-                return Vec::new();
+                return false;
             };
             args.push(safe);
         }
     }
-    args.push("--".to_string());
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    true
+}
 
-    let Ok(log_out) = run_git(&repo.path, &arg_refs) else {
-        return Vec::new();
-    };
-
+fn unpushed_commit_shas(repo: &RepoRefArg, branch_ref: Option<&str>) -> HashSet<String> {
     let showing_default_branch = branch_ref
-        .as_deref()
         .map(|b| b.trim().is_empty())
         .unwrap_or(true);
-    let unpushed_set: HashSet<String> =
-        if showing_default_branch && repo.ahead == Some(0) {
-            HashSet::new()
-        } else {
-            run_git(&repo.path, &["rev-list", "@{u}..HEAD"])
-                .unwrap_or_default()
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        };
+    if showing_default_branch && repo.ahead == Some(0) {
+        HashSet::new()
+    } else {
+        run_git(&repo.path, &["rev-list", "@{u}..HEAD"])
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+}
 
+fn parse_commit_records(
+    log_out: &str,
+    repo: &RepoRefArg,
+    unpushed_set: &HashSet<String>,
+) -> Vec<CommitInfo> {
     let mut commits = Vec::new();
     for record in log_out.split('\x1e') {
         let trimmed = record.trim();
@@ -832,6 +819,149 @@ fn get_repo_commits_sync_paged(
         });
     }
     commits
+}
+
+fn is_hex_sha_prefix(text: &str) -> bool {
+    (4..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Deduplicates search hits by full SHA, orders newest first by commit timestamp and applies paging.
+fn merge_search_commits(commits: Vec<CommitInfo>, skip: usize, limit: usize) -> Vec<CommitInfo> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for commit in commits {
+        if seen.insert(commit.sha.clone()) {
+            unique.push(commit);
+        }
+    }
+    unique.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
+    if limit == 0 {
+        return Vec::new();
+    }
+    unique.into_iter().skip(skip).take(limit).collect()
+}
+
+#[tauri::command]
+pub async fn search_repo_commits(
+    repo: RepoRefArg,
+    branch_ref: Option<String>,
+    query: CommitSearchQuery,
+    limit: Option<usize>,
+    skip: Option<usize>,
+) -> Vec<CommitInfo> {
+    run_blocking(move || {
+        git_pool().install(|| search_repo_commits_sync(repo, branch_ref, query, limit, skip))
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn search_repo_commits_sync(
+    repo: RepoRefArg,
+    branch_ref: Option<String>,
+    query: CommitSearchQuery,
+    limit: Option<usize>,
+    skip: Option<usize>,
+) -> Vec<CommitInfo> {
+    let text = query.text.trim().to_string();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let limit = limit.unwrap_or(100);
+    let skip = skip.unwrap_or(0);
+    if limit == 0 {
+        return Vec::new();
+    }
+    let fetch_count = limit.saturating_add(skip);
+
+    let mut ref_args = Vec::new();
+    if !append_branch_ref_args(&mut ref_args, branch_ref.as_deref()) {
+        return Vec::new();
+    }
+
+    let base_args = vec![
+        "log".to_string(),
+        "-n".to_string(),
+        fetch_count.to_string(),
+        "--date-order".to_string(),
+        COMMIT_LOG_FORMAT.to_string(),
+        "--fixed-strings".to_string(),
+        "--regexp-ignore-case".to_string(),
+    ];
+
+    let mut grep_args = base_args.clone();
+    grep_args.push(format!("--grep={}", text));
+    grep_args.extend(ref_args.iter().cloned());
+    grep_args.push("--".to_string());
+
+    let mut author_args = base_args;
+    author_args.push(format!("--author={}", text));
+    author_args.extend(ref_args.iter().cloned());
+    author_args.push("--".to_string());
+
+    let sha_args: Option<Vec<String>> = if is_hex_sha_prefix(&text) {
+        Some(vec![
+            "log".to_string(),
+            "-n".to_string(),
+            "1".to_string(),
+            COMMIT_LOG_FORMAT.to_string(),
+            text.clone(),
+        ])
+    } else {
+        None
+    };
+
+    let run = |args: &[String]| -> String {
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        run_git(&repo.path, &arg_refs).unwrap_or_default()
+    };
+
+    let (grep_out, author_out, sha_out) = std::thread::scope(|s| {
+        let h_grep = s.spawn(|| run(&grep_args));
+        let h_author = s.spawn(|| run(&author_args));
+        let h_sha = sha_args.as_deref().map(|args| s.spawn(move || run(args)));
+        let grep_out = h_grep.join().unwrap_or_default();
+        let author_out = h_author.join().unwrap_or_default();
+        let sha_out = h_sha.and_then(|h| h.join().ok()).unwrap_or_default();
+        (grep_out, author_out, sha_out)
+    });
+
+    let unpushed_set = unpushed_commit_shas(&repo, branch_ref.as_deref());
+    let mut hits = parse_commit_records(&grep_out, &repo, &unpushed_set);
+    hits.extend(parse_commit_records(&author_out, &repo, &unpushed_set));
+    hits.extend(parse_commit_records(&sha_out, &repo, &unpushed_set));
+    merge_search_commits(hits, skip, limit)
+}
+
+fn get_repo_commits_sync_paged(
+    repo: RepoRefArg,
+    limit: Option<usize>,
+    branch_ref: Option<String>,
+    skip: Option<usize>,
+) -> Vec<CommitInfo> {
+    let lim = limit.unwrap_or(60).to_string();
+    let mut args = vec![
+        "log".to_string(),
+        "-n".to_string(),
+        lim,
+        "--date-order".to_string(),
+        COMMIT_LOG_FORMAT.to_string(),
+    ];
+    if let Some(n) = skip.filter(|n| *n > 0) {
+        args.push(format!("--skip={}", n));
+    }
+    if !append_branch_ref_args(&mut args, branch_ref.as_deref()) {
+        return Vec::new();
+    }
+    args.push("--".to_string());
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+    let Ok(log_out) = run_git(&repo.path, &arg_refs) else {
+        return Vec::new();
+    };
+
+    let unpushed_set = unpushed_commit_shas(&repo, branch_ref.as_deref());
+    parse_commit_records(&log_out, &repo, &unpushed_set)
 }
 
 fn parse_numstat_map(numstat_raw: &str) -> HashMap<String, (Option<i64>, Option<i64>)> {
@@ -2376,11 +2506,15 @@ fn format_track_label(track_raw: &str) -> String {
 }
 
 #[tauri::command]
-pub async fn get_repo_branches(repo_path: String) -> Result<BranchListResult, String> {
-    run_blocking(move || get_repo_branches_sync(repo_path)).await
+pub async fn get_repo_branches(
+    repo_path: String,
+    include_remote: Option<bool>,
+) -> Result<BranchListResult, String> {
+    run_blocking(move || get_repo_branches_sync(repo_path, include_remote)).await
 }
 
-fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
+fn get_repo_branches_sync(repo_path: String, include_remote: Option<bool>) -> BranchListResult {
+    let load_remote = include_remote.unwrap_or(true);
     let current = run_git(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_default()
         .trim()
@@ -2397,16 +2531,20 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
     )
     .unwrap_or_default();
 
-    let remote_raw = run_git(
-        &repo_path,
-        &[
-            "for-each-ref",
-            "--format=%(refname:short)%1f%(committerdate:relative)%1f%(committerdate:unix)",
-            "--sort=-committerdate",
-            "refs/remotes",
-        ],
-    )
-    .unwrap_or_default();
+    let remote_raw = if load_remote {
+        run_git(
+            &repo_path,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)%1f%(committerdate:relative)%1f%(committerdate:unix)",
+                "--sort=-committerdate",
+                "refs/remotes",
+            ],
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     let mut local = Vec::new();
     for line in local_raw.lines() {
@@ -2482,7 +2620,72 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
         current,
         local,
         remote,
+        remote_loaded: load_remote,
     }
+}
+
+fn parse_pruned_remote_branches(output: &str) -> Vec<String> {
+    let mut pruned = Vec::new();
+    for line in output.lines() {
+        if line.contains("[would prune]") {
+            continue;
+        }
+        if let Some(pos) = line.find("[pruned] ") {
+            let name = line[pos + "[pruned] ".len()..].trim();
+            if !name.is_empty() && !pruned.iter().any(|existing: &String| existing == name) {
+                pruned.push(name.to_string());
+            }
+        }
+    }
+    pruned
+}
+
+fn resolve_prune_remote(repo_path: &str, remote: Option<String>) -> Result<String, String> {
+    if let Some(r) = remote {
+        let trimmed = r.trim();
+        if !trimmed.is_empty() {
+            return assert_safe_ref(trimmed, "remote");
+        }
+    }
+    let branch = run_git(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !branch.is_empty() && branch != "HEAD" {
+        let upstream_ref = format!("{}@{{u}}", branch);
+        if let Ok(out) = run_git(repo_path, &["rev-parse", "--abbrev-ref", &upstream_ref]) {
+            let full = out.trim();
+            if let Some((remote_name, _)) = full.split_once('/') {
+                let remote_name = remote_name.trim();
+                if !remote_name.is_empty() {
+                    return Ok(remote_name.to_string());
+                }
+            }
+        }
+    }
+    let remotes = run_git(repo_path, &["remote"]).unwrap_or_default();
+    if remotes.lines().any(|l| l.trim() == "origin") {
+        return Ok("origin".to_string());
+    }
+    Err("Could not determine the remote to prune.".to_string())
+}
+
+#[tauri::command]
+pub async fn prune_remote_branches(
+    repo_path: String,
+    remote: Option<String>,
+) -> Result<PruneRemoteBranchesResult, String> {
+    run_blocking(move || prune_remote_branches_sync(repo_path, remote)).await?
+}
+
+fn prune_remote_branches_sync(
+    repo_path: String,
+    remote: Option<String>,
+) -> Result<PruneRemoteBranchesResult, String> {
+    let remote_name = resolve_prune_remote(&repo_path, remote)?;
+    let (stdout, stderr) = run_git_full(&repo_path, &["remote", "prune", &remote_name])?;
+    let pruned = parse_pruned_remote_branches(&format!("{}\n{}", stdout, stderr));
+    Ok(PruneRemoteBranchesResult { pruned })
 }
 
 #[tauri::command]
@@ -3550,5 +3753,71 @@ mod tests {
             classify_watch_event_path(Path::new("D:\\ws\\\u{0130}repo\\src\\a.ts"), &matchers).as_deref(),
             Some("D:\\ws\\\u{0130}repo")
         );
+    }
+
+    fn test_commit(sha: &str, timestamp: i64) -> CommitInfo {
+        CommitInfo {
+            repo_id: "repo-id".to_string(),
+            repo_name: "repo".to_string(),
+            repo_path: "C:/repo".to_string(),
+            sha: sha.to_string(),
+            short_sha: sha.chars().take(7).collect(),
+            parent_shas: Vec::new(),
+            author: "Author".to_string(),
+            email: "author@example.com".to_string(),
+            date_iso: "2026-01-01T00:00:00Z".to_string(),
+            timestamp,
+            subject: format!("subject {}", sha),
+            body: String::new(),
+            refs: Vec::new(),
+            unpushed: false,
+        }
+    }
+
+    #[test]
+    fn merges_search_commits_by_dedupe_timestamp_and_page() {
+        let hits = vec![
+            test_commit("aaaaaaa1", 10),
+            test_commit("bbbbbbb2", 30),
+            test_commit("aaaaaaa1", 50), // duplicate SHA is dropped (first occurrence wins)
+            test_commit("ccccccc3", 20),
+            test_commit("ddddddd4", 40),
+            test_commit("bbbbbbb2", 30), // duplicate across the grep/author walks
+        ];
+
+        let all = merge_search_commits(hits.clone(), 0, 10);
+        let shas: Vec<&str> = all.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, vec!["ddddddd4", "bbbbbbb2", "ccccccc3", "aaaaaaa1"]);
+        assert_eq!(all[3].timestamp, 10);
+
+        let page = merge_search_commits(hits.clone(), 1, 2);
+        let page_shas: Vec<&str> = page.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(page_shas, vec!["bbbbbbb2", "ccccccc3"]);
+
+        let tail = merge_search_commits(hits.clone(), 3, 5);
+        let tail_shas: Vec<&str> = tail.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(tail_shas, vec!["aaaaaaa1"]);
+
+        assert!(merge_search_commits(hits.clone(), 10, 10).is_empty());
+        assert!(merge_search_commits(hits, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn parses_pruned_remote_branches_ignoring_noise_and_would_prune() {
+        let output = concat!(
+            "Pruning origin\n",
+            "URL: https://example.com/repo.git\n",
+            " * [pruned] origin/feature-old\n",
+            " - [would prune] origin/keep-me\n",
+            " - [pruned] origin/release/1.0\n",
+            " - [pruned]   \n",
+            " - [pruned] origin/feature-old\n",
+            "unrelated noise line\n"
+        );
+        let pruned = parse_pruned_remote_branches(output);
+        assert_eq!(pruned, vec!["origin/feature-old", "origin/release/1.0"]);
+
+        assert!(parse_pruned_remote_branches("Everything up-to-date\n").is_empty());
+        assert!(parse_pruned_remote_branches(" - [would prune] origin/keep-me\n").is_empty());
     }
 }

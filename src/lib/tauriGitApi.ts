@@ -11,6 +11,7 @@ import type {
   CommitFileChange,
   CommitInfo,
   CommitResultItem,
+  CommitSearchQuery,
   DiffContentResult,
   FileBlameResult,
   FileChangedBroadcast,
@@ -23,6 +24,7 @@ import type {
   GitRemoteActionResult,
   IgnoreFileResult,
   MessageBoxRequest,
+  PruneRemoteBranchesResult,
   PushPreviewItem,
   PushResultItem,
   RepoBatchResultItem,
@@ -209,6 +211,8 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     watchWorkspace: (rootPath) => invoke("watch_workspace", { rootPath }),
     getRepoCommits: (repo, limit, branchRef, skip) =>
       invoke<CommitInfo[]>("get_repo_commits", { repo, limit, branchRef, skip }),
+    searchRepoCommits: (repo, branchRef, query: CommitSearchQuery, limit, skip) =>
+      invoke<CommitInfo[]>("search_repo_commits", { repo, branchRef, query, limit, skip }),
     getCommitFiles: (repoPath, sha) =>
       invoke<CommitFileChange[]>("get_commit_files", { repoPath, sha }),
     listRepoFiles: (repoPath) => invoke<FileEntry[]>("list_repo_files", { repoPath }),
@@ -255,8 +259,10 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     fetchAllRepos: (repos) => invoke<RepoBatchResultItem[]>("fetch_all_repos", { repos }),
     syncRepositories: (repos, options) =>
       invoke<RepoBatchResultItem[]>("sync_repositories", { repos, options }),
-    getRepoBranches: (repoPath) =>
-      invoke<BranchListResult>("get_repo_branches", { repoPath }),
+    getRepoBranches: (repoPath, includeRemote) =>
+      invoke<BranchListResult>("get_repo_branches", { repoPath, includeRemote }),
+    pruneRemoteBranches: (repoPath, remote) =>
+      invoke<PruneRemoteBranchesResult>("prune_remote_branches", { repoPath, remote }),
     getRepoDetails: (repoPath) => invoke<RepoDetails>("get_repo_details", { repoPath }),
     checkoutBranch: (repoPath, targetBranch, options) =>
       invoke<{ branch: string; summary: string }>("checkout_branch", {

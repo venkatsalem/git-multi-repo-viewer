@@ -7,6 +7,7 @@ import type {
   CommitFileChange,
   CommitInfo,
   CommitResultItem,
+  CommitSearchQuery,
   CompareSource,
   CreateTagRequest,
   DiffContentResult,
@@ -23,6 +24,7 @@ import type {
   IgnoreFileResult,
   IgnoreTarget,
   MessageBoxRequest,
+  PruneRemoteBranchesResult,
   PushPreviewItem,
   PushResultItem,
   PushTarget,
@@ -62,6 +64,13 @@ export interface GitViewerApi {
     repo: Pick<RepoSummary, "id" | "name" | "path"> & { ahead?: number },
     limit?: number,
     branchRef?: string,
+    skip?: number
+  ) => Promise<CommitInfo[]>;
+  searchRepoCommits: (
+    repo: Pick<RepoSummary, "id" | "name" | "path"> & { ahead?: number },
+    branchRef: string | undefined,
+    query: CommitSearchQuery,
+    limit?: number,
     skip?: number
   ) => Promise<CommitInfo[]>;
   getCommitFiles: (repoPath: string, sha: string) => Promise<CommitFileChange[]>;
@@ -117,7 +126,8 @@ export interface GitViewerApi {
     repos: RepoBatchTarget[],
     options: SyncRepoOptions
   ) => Promise<RepoBatchResultItem[]>;
-  getRepoBranches: (repoPath: string) => Promise<BranchListResult>;
+  getRepoBranches: (repoPath: string, includeRemote?: boolean) => Promise<BranchListResult>;
+  pruneRemoteBranches: (repoPath: string, remote?: string) => Promise<PruneRemoteBranchesResult>;
   getRepoDetails: (repoPath: string) => Promise<RepoDetails>;
   checkoutBranch: (
     repoPath: string,

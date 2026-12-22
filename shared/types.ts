@@ -276,6 +276,16 @@ export interface BranchListResult {
   current: string;
   local: BranchEntry[];
   remote: BranchEntry[];
+  /** False when remote-tracking branches were skipped (`includeRemote: false`). */
+  remoteLoaded: boolean;
+}
+
+export interface CommitSearchQuery {
+  text: string;
+}
+
+export interface PruneRemoteBranchesResult {
+  pruned: string[];
 }
 
 export interface BranchCompareResult {

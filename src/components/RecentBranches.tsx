@@ -1,11 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BranchEntry } from '../../shared/types';
 
 export const RECENT_BRANCH_DAYS = 30;
 export const OLDER_BRANCH_PAGE = 100;
-
-const SHOW_MORE_VALUE = '__gmrv_show_more_branches__';
-const SHOW_ALL_VALUE = '__gmrv_show_all_branches__';
 
 export interface RecentBranchWindow {
   /** Branches to render: recent ones, any older ones revealed so far, and `keep`. */
@@ -14,11 +11,6 @@ export interface RecentBranchWindow {
   hiddenCount: number;
   showMore: () => void;
   showAll: () => void;
-  /**
-   * For `<select onChange>`: returns true when the value was one of the
-   * "show more" placeholder options (already handled, don't select it).
-   */
-  consumeSelectValue: (value: string) => boolean;
 }
 
 /**
@@ -67,55 +59,6 @@ export function useRecentBranches(
 
   const showMore = useCallback(() => setExtra((n) => n + OLDER_BRANCH_PAGE), []);
   const showAll = useCallback(() => setExtra(Number.MAX_SAFE_INTEGER / 2), []);
-  const consumeSelectValue = useCallback(
-    (value: string) => {
-      if (value === SHOW_MORE_VALUE) {
-        showMore();
-        return true;
-      }
-      if (value === SHOW_ALL_VALUE) {
-        showAll();
-        return true;
-      }
-      return false;
-    },
-    [showMore, showAll]
-  );
 
-  return { shown, hiddenCount, showMore, showAll, consumeSelectValue };
+  return { shown, hiddenCount, showMore, showAll };
 }
-
-/** `<optgroup>` of remote branches plus "show more" entries for a native `<select>`. */
-export const RemoteBranchOptions: React.FC<{
-  view: RecentBranchWindow;
-  keyPrefix: string;
-  exclude?: string;
-  valuePrefix?: string;
-  labelPrefix?: string;
-}> = ({ view, keyPrefix, exclude, valuePrefix = '', labelPrefix = '' }) => {
-  const items = exclude ? view.shown.filter((b) => b.name !== exclude) : view.shown;
-  if (items.length === 0 && view.hiddenCount === 0) return null;
-  const label =
-    view.hiddenCount > 0
-      ? `Remote Branches (last ${RECENT_BRANCH_DAYS} days, recent first)`
-      : 'Remote Branches (recent first)';
-  return (
-    <optgroup label={label}>
-      {items.map((b) => (
-        <option key={`${keyPrefix}:${b.name}`} value={`${valuePrefix}${b.name}`}>
-          {labelPrefix}
-          {b.name}
-          {b.relativeDate ? ` (${b.relativeDate})` : ''}
-        </option>
-      ))}
-      {view.hiddenCount > 0 && (
-        <option value={SHOW_MORE_VALUE}>
-          {`▸ Show ${Math.min(OLDER_BRANCH_PAGE, view.hiddenCount)} more older branches (${view.hiddenCount} hidden)`}
-        </option>
-      )}
-      {view.hiddenCount > OLDER_BRANCH_PAGE && (
-        <option value={SHOW_ALL_VALUE}>{`▸ Show all ${view.hiddenCount} older branches`}</option>
-      )}
-    </optgroup>
-  );
-};

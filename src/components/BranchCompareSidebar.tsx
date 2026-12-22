@@ -19,8 +19,6 @@ import {
 } from 'lucide-react';
 import {
   BranchCompareResult,
-  BranchEntry,
-  BranchListResult,
   CommitFileChange,
   RepoSummary
 } from '../../shared/types';
@@ -29,9 +27,8 @@ import {
   TreeOrListRenderer,
   ViewMode
 } from './TreeOrListRenderer';
-import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
-
-const NO_BRANCHES: BranchEntry[] = [];
+import { BranchPicker, BranchPickerEntry } from './BranchPicker';
+import { useRepoBranches } from './useRepoBranches';
 
 interface BranchCompareSidebarProps {
   repos: RepoSummary[];
@@ -88,7 +85,6 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
   const [selectedRepoId, setSelectedRepoId] = useState<string>(
     () => initialRepoId || repos[0]?.id || ''
   );
-  const [branches, setBranches] = useState<BranchListResult | null>(null);
   const [baseBranch, setBaseBranch] = useState<string>(
     () => initialBaseBranch || ''
   );
@@ -163,38 +159,84 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
   const selectedRepoBranch = selectedRepo?.branch ?? '';
   const selectedRepoHeadSha = selectedRepo?.headSha ?? '';
 
-  const remoteBranchView = useRecentBranches(branches?.remote ?? NO_BRANCHES, {
-    keep: [baseBranch, targetBranch]
-  });
+  const {
+    current: branchesCurrent,
+    local: localBranches,
+    remote: remoteBranches,
+    remoteLoaded: branchesRemoteLoaded,
+    loading: branchesLoading
+  } = useRepoBranches(selectedRepoPath || null);
 
   useEffect(() => {
-    if (!selectedRepoPath) {
-      setBranches(null);
-      return;
-    }
-    let cancelled = false;
+    if (!selectedRepoPath) return;
     setCheckedShas(new Set());
     setCheckedFiles(new Set());
     setReviewedFiles(new Set());
-    void window.gitViewer.getRepoBranches(selectedRepoPath).then((res) => {
-      if (cancelled) return;
-      setBranches(res);
-      setTargetBranch((prev) => {
-        const valid =
-          prev &&
-          prev !== res.current &&
-          (res.local.some((b) => b.name === prev) ||
-            res.remote.some((b) => b.name === prev));
-        if (valid) return prev;
-        const firstOtherLocal = res.local.find((b) => b.name !== res.current);
-        const firstRemote = res.remote[0];
-        return firstOtherLocal?.name || firstRemote?.name || '';
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
   }, [selectedRepoPath]);
+
+  useEffect(() => {
+    if (!selectedRepoPath || branchesLoading) return;
+    if (!branchesCurrent && localBranches.length === 0) return;
+    setTargetBranch((prev) => {
+      const valid =
+        prev &&
+        prev !== branchesCurrent &&
+        (localBranches.some((b) => b.name === prev) ||
+          remoteBranches.some((b) => b.name === prev));
+      if (valid) return prev;
+      if (prev && !branchesRemoteLoaded && prev !== branchesCurrent) {
+        // A seeded remote branch cannot be validated until remote branches load.
+        return prev;
+      }
+      const firstOtherLocal = localBranches.find(
+        (b) => b.name !== branchesCurrent
+      );
+      const firstRemote = remoteBranches[0];
+      return firstOtherLocal?.name || firstRemote?.name || '';
+    });
+  }, [
+    selectedRepoPath,
+    branchesLoading,
+    branchesCurrent,
+    localBranches,
+    remoteBranches,
+    branchesRemoteLoaded
+  ]);
+
+  const baseFixedEntries = useMemo<BranchPickerEntry[]>(
+    () => [
+      {
+        value: '',
+        label: `Current: ${selectedRepo?.branch ?? 'HEAD'} (HEAD)`
+      }
+    ],
+    [selectedRepo?.branch]
+  );
+
+  const handleBaseBranchChange = useCallback(
+    (nextBase: string) => {
+      setBaseBranch(nextBase);
+      setCheckedShas(new Set());
+      setCheckedFiles(new Set());
+      setReviewedFiles(new Set());
+      const eff = nextBase || selectedRepo?.branch || '';
+      if (targetBranch === eff) {
+        const fallback =
+          localBranches.find((b) => b.name !== eff)?.name ||
+          remoteBranches.find((b) => b.name !== eff)?.name ||
+          '';
+        setTargetBranch(fallback);
+      }
+    },
+    [selectedRepo?.branch, targetBranch, localBranches, remoteBranches]
+  );
+
+  const handleTargetBranchChange = useCallback((nextTarget: string) => {
+    setTargetBranch(nextTarget);
+    setCheckedShas(new Set());
+    setCheckedFiles(new Set());
+    setReviewedFiles(new Set());
+  }, []);
 
   const loadComparison = useCallback(async () => {
     if (!selectedRepoIdVal || !selectedRepoPath || !targetBranch) {
@@ -559,43 +601,15 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
           >
             Base:
           </span>
-          <select
-            className="compare-select"
-            style={{ flex: 1, maxWidth: '100%' }}
+          <BranchPicker
+            repoPath={selectedRepoPath}
             value={baseBranch}
-            onChange={(e) => {
-              if (remoteBranchView.consumeSelectValue(e.target.value)) return;
-              const nextBase = e.target.value;
-              setBaseBranch(nextBase);
-              setCheckedShas(new Set());
-              setCheckedFiles(new Set());
-              setReviewedFiles(new Set());
-              const eff = nextBase || selectedRepo?.branch || '';
-              if (targetBranch === eff && branches) {
-                const fallback =
-                  branches.local.find((b) => b.name !== eff)?.name ||
-                  branches.remote.find((b) => b.name !== eff)?.name ||
-                  '';
-                setTargetBranch(fallback);
-              }
-            }}
+            onChange={handleBaseBranchChange}
+            fixedEntries={baseFixedEntries}
+            placeholder="Select base branch"
             title="Base / current branch to compare against"
-          >
-            <option value="">
-              Current: {selectedRepo?.branch ?? 'HEAD'} (HEAD)
-            </option>
-            {branches && branches.local.length > 0 && (
-              <optgroup label="Local Branches (recent first)">
-                {branches.local.map((b) => (
-                  <option key={`bl:${b.name}`} value={b.name}>
-                    {b.name}
-                    {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {branches && <RemoteBranchOptions view={remoteBranchView} keyPrefix="br" />}
-          </select>
+            style={{ flex: 1, maxWidth: '100%' }}
+          />
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -603,43 +617,17 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
             size={13}
             style={{ color: 'var(--accent)', flexShrink: 0 }}
           />
-          <select
-            className="compare-select"
-            style={{ flex: 1, maxWidth: '100%' }}
+          <BranchPicker
+            repoPath={selectedRepoPath}
             value={targetBranch}
-            onChange={(e) => {
-              if (remoteBranchView.consumeSelectValue(e.target.value)) return;
-              setTargetBranch(e.target.value);
-              setCheckedShas(new Set());
-              setCheckedFiles(new Set());
-              setReviewedFiles(new Set());
-            }}
-          >
-            {!branches && <option value="">Loading branches...</option>}
-            {branches && (
-              <>
-                {branches.local.length > 0 && (
-                  <optgroup label="Local Branches (recent first)">
-                    {branches.local
-                      .filter(
-                        (b) => b.name !== (baseBranch || branches.current)
-                      )
-                      .map((b) => (
-                        <option key={`l:${b.name}`} value={b.name}>
-                          {b.name}
-                          {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                        </option>
-                      ))}
-                  </optgroup>
-                )}
-                <RemoteBranchOptions
-                  view={remoteBranchView}
-                  keyPrefix="r"
-                  exclude={baseBranch || branches.current}
-                />
-              </>
-            )}
-          </select>
+            onChange={handleTargetBranchChange}
+            exclude={baseBranch || branchesCurrent}
+            placeholder={
+              branchesLoading ? 'Loading branches...' : 'Select target branch'
+            }
+            title="Target branch to compare"
+            style={{ flex: 1, maxWidth: '100%' }}
+          />
         </div>
 
         <div className="segmented" style={{ width: '100%' }}>

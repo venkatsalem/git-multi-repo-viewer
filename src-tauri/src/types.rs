@@ -71,6 +71,12 @@ pub struct RepoRefArg {
     pub ahead: Option<u64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitSearchQuery {
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitInfo {
@@ -388,6 +394,14 @@ pub struct BranchListResult {
     pub current: String,
     pub local: Vec<BranchEntry>,
     pub remote: Vec<BranchEntry>,
+    /// False when remote-tracking branches were skipped (`include_remote = Some(false)`).
+    pub remote_loaded: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneRemoteBranchesResult {
+    pub pruned: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
