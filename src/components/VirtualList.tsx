@@ -12,6 +12,8 @@ interface VirtualListProps<T> {
   style?: React.CSSProperties;
   getKey: (item: T, index: number) => React.Key;
   renderItem: (item: T, index: number) => React.ReactNode;
+  /** Rendered after the last row, inside the scroll container. */
+  footer?: React.ReactNode;
 }
 
 function findRange(
@@ -51,7 +53,8 @@ export function VirtualList<T>({
   id,
   style,
   getKey,
-  renderItem
+  renderItem,
+  footer
 }: VirtualListProps<T>): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -146,9 +149,10 @@ export function VirtualList<T>({
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (el.scrollTop > maxScrollTop) {
-      el.scrollTop = maxScrollTop;
-      setScrollTop(maxScrollTop);
+    const domMax = Math.max(maxScrollTop, el.scrollHeight - el.clientHeight);
+    if (el.scrollTop > domMax) {
+      el.scrollTop = domMax;
+      setScrollTop(domMax);
     }
   }, [maxScrollTop, totalHeight, viewportHeight]);
 
@@ -204,6 +208,7 @@ export function VirtualList<T>({
       {topPad > 0 && <div style={{ height: topPad }} aria-hidden="true" />}
       {visible}
       {bottomPad > 0 && <div style={{ height: bottomPad }} aria-hidden="true" />}
+      {footer}
     </div>
   );
 }

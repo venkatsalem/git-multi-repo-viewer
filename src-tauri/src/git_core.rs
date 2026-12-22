@@ -712,9 +712,10 @@ pub async fn get_repo_commits(
     repo: RepoRefArg,
     limit: Option<usize>,
     branch_ref: Option<String>,
+    skip: Option<usize>,
 ) -> Vec<CommitInfo> {
     run_blocking(move || {
-        git_pool().install(|| get_repo_commits_sync(repo, limit, branch_ref))
+        git_pool().install(|| get_repo_commits_sync_paged(repo, limit, branch_ref, skip))
     })
     .await
     .unwrap_or_default()
@@ -725,6 +726,15 @@ fn get_repo_commits_sync(
     limit: Option<usize>,
     branch_ref: Option<String>,
 ) -> Vec<CommitInfo> {
+    get_repo_commits_sync_paged(repo, limit, branch_ref, None)
+}
+
+fn get_repo_commits_sync_paged(
+    repo: RepoRefArg,
+    limit: Option<usize>,
+    branch_ref: Option<String>,
+    skip: Option<usize>,
+) -> Vec<CommitInfo> {
     let lim = limit.unwrap_or(60).to_string();
     let format = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%at%x1f%D%x1f%s%x1f%b%x1e";
     let mut args = vec![
@@ -734,6 +744,9 @@ fn get_repo_commits_sync(
         "--date-order".to_string(),
         format.to_string(),
     ];
+    if let Some(n) = skip.filter(|n| *n > 0) {
+        args.push(format!("--skip={}", n));
+    }
     if let Some(ref br) = branch_ref {
         let trimmed = br.trim();
         if trimmed == "--all" {
@@ -2377,7 +2390,7 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
         &repo_path,
         &[
             "for-each-ref",
-            "--format=%(refname:short)%1f%(committerdate:relative)%1f%(upstream:short)%1f%(upstream:track,nobracket)",
+            "--format=%(refname:short)%1f%(committerdate:relative)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(committerdate:unix)",
             "--sort=-committerdate",
             "refs/heads",
         ],
@@ -2388,7 +2401,7 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
         &repo_path,
         &[
             "for-each-ref",
-            "--format=%(refname:short)%1f%(committerdate:relative)",
+            "--format=%(refname:short)%1f%(committerdate:relative)%1f%(committerdate:unix)",
             "--sort=-committerdate",
             "refs/remotes",
         ],
@@ -2408,6 +2421,10 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
         let rel_date = parts.get(1).copied().unwrap_or("").trim().to_string();
         let upstream_str = parts.get(2).copied().unwrap_or("").trim().to_string();
         let track_str = parts.get(3).copied().unwrap_or("").trim().to_string();
+        let timestamp = parts
+            .get(4)
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
         let upstream = if upstream_str.is_empty() {
             None
         } else {
@@ -2429,6 +2446,7 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
         local.push(BranchEntry {
             name,
             relative_date: rel_date,
+            timestamp,
             upstream,
             sync_status,
             track_label,
@@ -2446,9 +2464,14 @@ fn get_repo_branches_sync(repo_path: String) -> BranchListResult {
             continue;
         }
         let rel_date = parts.get(1).copied().unwrap_or("").trim().to_string();
+        let timestamp = parts
+            .get(2)
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
         remote.push(BranchEntry {
             name,
             relative_date: rel_date,
+            timestamp,
             upstream: None,
             sync_status: "synced".to_string(),
             track_label: None,

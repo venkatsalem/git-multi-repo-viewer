@@ -152,7 +152,7 @@ const FileExplorerRepoGroup: React.FC<FileExplorerRepoGroupProps> = React.memo((
         .filter((f) => f.path.toLowerCase().includes(filterQuery))
         .slice(0, 400);
     }
-    return allFiles.slice(0, 1500);
+    return allFiles;
   }, [isExpanded, filterQuery, allFiles]);
 
   const statusLookup = useMemo(
@@ -485,7 +485,7 @@ export const FileExplorerSidebar: React.FC<FileExplorerSidebarProps> = React.mem
     const allDirKeys = new Set<string>();
     for (const { repo, files } of results) {
       for (const k of getTreeDirKeys(
-        files.slice(0, 1500),
+        files,
         (f) => f.path,
         `files:${repo.id}`
       )) {

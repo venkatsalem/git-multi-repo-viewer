@@ -207,8 +207,8 @@ export async function createTauriGitApi(): Promise<GitViewerApi> {
     scanRepos: (rootPath, repoPaths) =>
       invoke<RepoSummary[]>("scan_repos", { rootPath, repoPaths }),
     watchWorkspace: (rootPath) => invoke("watch_workspace", { rootPath }),
-    getRepoCommits: (repo, limit, branchRef) =>
-      invoke<CommitInfo[]>("get_repo_commits", { repo, limit, branchRef }),
+    getRepoCommits: (repo, limit, branchRef, skip) =>
+      invoke<CommitInfo[]>("get_repo_commits", { repo, limit, branchRef, skip }),
     getCommitFiles: (repoPath, sha) =>
       invoke<CommitFileChange[]>("get_commit_files", { repoPath, sha }),
     listRepoFiles: (repoPath) => invoke<FileEntry[]>("list_repo_files", { repoPath }),

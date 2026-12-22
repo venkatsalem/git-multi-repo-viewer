@@ -10,6 +10,7 @@ import {
   X
 } from 'lucide-react';
 import { BranchEntry, BranchListResult, RepoSummary } from '../../shared/types';
+import { OLDER_BRANCH_PAGE, RECENT_BRANCH_DAYS, useRecentBranches } from './RecentBranches';
 
 interface RepoBranchModalProps {
   repo: RepoSummary;
@@ -83,13 +84,8 @@ export const RepoBranchModal: React.FC<RepoBranchModalProps> = ({
     [branches.local, qLower]
   );
 
-  const filteredRemote = useMemo(
-    () =>
-      qLower
-        ? branches.remote.filter((b) => b.name.toLowerCase().includes(qLower))
-        : branches.remote,
-    [branches.remote, qLower]
-  );
+  const remoteView = useRecentBranches(branches.remote, { query: q });
+  const filteredRemote = remoteView.shown;
 
   const exactLocalExists = branches.local.some(
     (b) => b.name.toLowerCase() === qLower
@@ -278,7 +274,9 @@ export const RepoBranchModal: React.FC<RepoBranchModalProps> = ({
               <div className="empty-state" style={{ padding: 20 }}>
                 Loading branches...
               </div>
-            ) : filteredLocal.length === 0 && filteredRemote.length === 0 ? (
+            ) : filteredLocal.length === 0 &&
+              filteredRemote.length === 0 &&
+              remoteView.hiddenCount === 0 ? (
               <div className="empty-state" style={{ padding: 20 }}>
                 No matching branches found.
               </div>
@@ -365,13 +363,15 @@ export const RepoBranchModal: React.FC<RepoBranchModalProps> = ({
                   </>
                 )}
 
-                {filteredRemote.length > 0 && (
+                {(filteredRemote.length > 0 || remoteView.hiddenCount > 0) && (
                   <>
                     <div
                       className="workspace-dropdown-label"
                       style={{ marginTop: 6 }}
                     >
-                      Remote Branches ({filteredRemote.length} · newest first)
+                      {remoteView.hiddenCount > 0
+                        ? `Remote Branches (${filteredRemote.length} of ${branches.remote.length} · last ${RECENT_BRANCH_DAYS} days first · type to search all)`
+                        : `Remote Branches (${filteredRemote.length} · newest first)`}
                     </div>
                     {filteredRemote.map((b) => (
                       <div
@@ -415,6 +415,19 @@ export const RepoBranchModal: React.FC<RepoBranchModalProps> = ({
                         </div>
                       </div>
                     ))}
+                    {remoteView.hiddenCount > 0 && (
+                      <div className="branch-load-more" style={{ gap: 6 }}>
+                        <button type="button" className="mini-btn" onClick={remoteView.showMore}>
+                          Show {Math.min(OLDER_BRANCH_PAGE, remoteView.hiddenCount)} more older
+                          branches ({remoteView.hiddenCount} hidden)
+                        </button>
+                        {remoteView.hiddenCount > OLDER_BRANCH_PAGE && (
+                          <button type="button" className="mini-btn" onClick={remoteView.showAll}>
+                            Show all
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </>

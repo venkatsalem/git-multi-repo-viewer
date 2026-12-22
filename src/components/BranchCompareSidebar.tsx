@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   BranchCompareResult,
+  BranchEntry,
   BranchListResult,
   CommitFileChange,
   RepoSummary
@@ -28,6 +29,9 @@ import {
   TreeOrListRenderer,
   ViewMode
 } from './TreeOrListRenderer';
+import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
+
+const NO_BRANCHES: BranchEntry[] = [];
 
 interface BranchCompareSidebarProps {
   repos: RepoSummary[];
@@ -158,6 +162,10 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
   const selectedRepoPath = selectedRepo?.path ?? '';
   const selectedRepoBranch = selectedRepo?.branch ?? '';
   const selectedRepoHeadSha = selectedRepo?.headSha ?? '';
+
+  const remoteBranchView = useRecentBranches(branches?.remote ?? NO_BRANCHES, {
+    keep: [baseBranch, targetBranch]
+  });
 
   useEffect(() => {
     if (!selectedRepoPath) {
@@ -556,6 +564,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
             style={{ flex: 1, maxWidth: '100%' }}
             value={baseBranch}
             onChange={(e) => {
+              if (remoteBranchView.consumeSelectValue(e.target.value)) return;
               const nextBase = e.target.value;
               setBaseBranch(nextBase);
               setCheckedShas(new Set());
@@ -585,16 +594,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
                 ))}
               </optgroup>
             )}
-            {branches && branches.remote.length > 0 && (
-              <optgroup label="Remote Branches (recent first)">
-                {branches.remote.map((b) => (
-                  <option key={`br:${b.name}`} value={b.name}>
-                    {b.name}
-                    {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            )}
+            {branches && <RemoteBranchOptions view={remoteBranchView} keyPrefix="br" />}
           </select>
         </div>
 
@@ -608,6 +608,7 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
             style={{ flex: 1, maxWidth: '100%' }}
             value={targetBranch}
             onChange={(e) => {
+              if (remoteBranchView.consumeSelectValue(e.target.value)) return;
               setTargetBranch(e.target.value);
               setCheckedShas(new Set());
               setCheckedFiles(new Set());
@@ -631,20 +632,11 @@ export const BranchCompareSidebar: React.FC<BranchCompareSidebarProps> = React.m
                       ))}
                   </optgroup>
                 )}
-                {branches.remote.length > 0 && (
-                  <optgroup label="Remote Branches (recent first)">
-                    {branches.remote
-                      .filter(
-                        (b) => b.name !== (baseBranch || branches.current)
-                      )
-                      .map((b) => (
-                        <option key={`r:${b.name}`} value={b.name}>
-                          {b.name}
-                          {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                        </option>
-                      ))}
-                  </optgroup>
-                )}
+                <RemoteBranchOptions
+                  view={remoteBranchView}
+                  keyPrefix="r"
+                  exclude={baseBranch || branches.current}
+                />
               </>
             )}
           </select>

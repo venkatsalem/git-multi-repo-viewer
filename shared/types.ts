@@ -265,6 +265,8 @@ export type BranchSyncStatus =
 export interface BranchEntry {
   name: string;
   relativeDate: string;
+  /** Committer date of the branch tip, in Unix seconds (0 when unknown). */
+  timestamp: number;
   upstream?: string;
   syncStatus: BranchSyncStatus;
   trackLabel?: string;

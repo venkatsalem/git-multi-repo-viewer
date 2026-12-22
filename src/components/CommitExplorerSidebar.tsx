@@ -2,7 +2,8 @@ import { ContextMenu } from './ContextMenu';
 import { StarredOnlyButton } from './StarControls';
 import { PushPreviewDialog } from './PushPreviewDialog';
 import { VirtualList } from './VirtualList';
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Copy,
@@ -23,6 +24,7 @@ import {
   Upload
 } from 'lucide-react';
 import {
+  BranchEntry,
   BranchListResult,
   CommitFileChange,
   CommitInfo,
@@ -192,6 +194,9 @@ function buildPushPlan(
 
   return plans;
 }
+
+const COMMIT_PAGE_SIZE = 100;
+const NO_BRANCHES: BranchEntry[] = [];
 
 function formatRelativeTime(tsSeconds: number): string {
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - tsSeconds));
@@ -432,10 +437,61 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
     };
   }, [selectedCommit]);
 
+  const remoteBranchView = useRecentBranches(repoBranches?.remote ?? NO_BRANCHES, {
+    keep: [selectedBranchRef]
+  });
+
+  const [olderCommits, setOlderCommits] = useState<CommitInfo[]>([]);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [noOlderCommits, setNoOlderCommits] = useState(false);
+  const baseCommits = selectedRepoPath && selectedBranchRef ? branchCommits : commits;
+  const baseTailSha = useMemo(() => {
+    for (let i = baseCommits.length - 1; i >= 0; i -= 1) {
+      if (baseCommits[i].repoId === selectedRepoKey) return baseCommits[i].sha;
+    }
+    return '';
+  }, [baseCommits, selectedRepoKey]);
+  // Older pages are fetched by offset, so they're only valid for the exact
+  // list they continue; drop them when the repo, branch or newest page changes.
+  const pageScope = `${selectedRepoKey}|${selectedBranchRef}|${branchRefreshTick}|${baseTailSha}`;
+  const pageScopeRef = useRef(pageScope);
+  pageScopeRef.current = pageScope;
+  useEffect(() => {
+    setOlderCommits([]);
+    setNoOlderCommits(false);
+  }, [pageScope]);
+
   const sourceCommits = useMemo(() => {
-    if (selectedRepoPath && selectedBranchRef) return branchCommits;
-    return commits;
-  }, [selectedRepoPath, selectedBranchRef, branchCommits, commits]);
+    const base = baseCommits;
+    if (olderCommits.length === 0) return base;
+    const seen = new Set(base.map((c) => `${c.repoId}::${c.sha}`));
+    return [...base, ...olderCommits.filter((c) => !seen.has(`${c.repoId}::${c.sha}`))];
+  }, [baseCommits, olderCommits]);
+
+  const loadOlderCommits = async () => {
+    if (!selectedRepo || loadingOlder) return;
+    const scope = pageScope;
+    const skip = sourceCommits.filter((c) => c.repoId === selectedRepo.id).length;
+    setLoadingOlder(true);
+    try {
+      const page = await window.gitViewer.getRepoCommits(
+        {
+          id: selectedRepo.id,
+          name: selectedRepo.name,
+          path: selectedRepo.path,
+          ahead: selectedRepo.ahead
+        },
+        COMMIT_PAGE_SIZE,
+        selectedBranchRef || undefined,
+        skip
+      );
+      if (pageScopeRef.current !== scope) return;
+      setOlderCommits((prev) => [...prev, ...page]);
+      if (page.length < COMMIT_PAGE_SIZE) setNoOlderCommits(true);
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const filteredCommits = useMemo(() => {
     const q = deferredSearchText.trim().toLowerCase();
@@ -850,6 +906,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
               style={{ flex: 1, maxWidth: '100%' }}
               value={selectedBranchRef}
               onChange={(e) => {
+                if (remoteBranchView.consumeSelectValue(e.target.value)) return;
                 setSelectedBranchRef(e.target.value);
                 setCheckedCommitKeys(new Set());
               }}
@@ -869,16 +926,7 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
                   ))}
                 </optgroup>
               )}
-              {repoBranches.remote.length > 0 && (
-                <optgroup label="Remote Branches (recent first)">
-                  {repoBranches.remote.map((b) => (
-                    <option key={`r:${b.name}`} value={b.name}>
-                      {b.name}
-                      {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
+              <RemoteBranchOptions view={remoteBranchView} keyPrefix="r" />
             </select>
           </div>
         )}
@@ -1035,6 +1083,25 @@ export const CommitExplorerSidebar: React.FC<CommitExplorerSidebarProps> = React
             className="split-top"
             getKey={getCommitKey}
             renderItem={renderCommitRow}
+            footer={
+              <div className="commit-load-more">
+                {!selectedRepo ? (
+                  <span>Pick a repository above to load older commits.</span>
+                ) : noOlderCommits ? (
+                  <span>No older commits.</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    disabled={loadingOlder}
+                    onClick={() => void loadOlderCommits()}
+                    title={`Load the next ${COMMIT_PAGE_SIZE} older commits for ${selectedRepo.name}`}
+                  >
+                    {loadingOlder ? 'Loading...' : `Load next ${COMMIT_PAGE_SIZE} older commits`}
+                  </button>
+                )}
+              </div>
+            }
           />
         )}
 

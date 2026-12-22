@@ -765,6 +765,15 @@ textarea {
   background: var(--bg-hover);
 }
 
+.commit-load-more,
+.branch-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 10px 12px;
+  font-size: 0.846rem;
+  color: var(--text-muted);
+}
+
 .commit-item.selected {
   background: var(--bg-selected);
 }

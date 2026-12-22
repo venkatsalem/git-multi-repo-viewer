@@ -373,6 +373,8 @@ pub struct RepoBatchResultItem {
 pub struct BranchEntry {
     pub name: String,
     pub relative_date: String,
+    /// Committer date of the branch tip, in Unix seconds (0 when unknown).
+    pub timestamp: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     pub sync_status: String,

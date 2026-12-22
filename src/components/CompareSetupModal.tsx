@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FolderTree, GitBranch, GitCompare, History, X } from 'lucide-react';
-import { BranchListResult, FileEntry, RepoSummary } from '../../shared/types';
+import { BranchEntry, BranchListResult, FileEntry, RepoSummary } from '../../shared/types';
 import type { CompareSlot } from './DiffPane';
+import { RemoteBranchOptions, useRecentBranches } from './RecentBranches';
+
+const NO_BRANCHES: BranchEntry[] = [];
 
 export interface CompareSetupSeed {
   mode: 'branches' | 'file';
@@ -183,14 +186,27 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
     return repoFiles.filter((f) => f.path.toLowerCase().includes(q));
   }, [repoFiles, fileQuery]);
 
+  const remoteBranchView = useRecentBranches(branches?.remote ?? NO_BRANCHES, {
+    keep: [
+      baseBranch,
+      targetBranch,
+      leftRefValue.startsWith('ref:') ? leftRefValue.slice(4) : '',
+      rightRefValue.startsWith('ref:') ? rightRefValue.slice(4) : ''
+    ]
+  });
+  const pickBranchOr = (setter: (v: string) => void) => (e: React.ChangeEvent<HTMLSelectElement>) => {
+    if (!remoteBranchView.consumeSelectValue(e.target.value)) setter(e.target.value);
+  };
+
   if (!open) return null;
 
   const effectiveBaseName = baseBranch || branches?.current || selectedRepo?.branch || 'HEAD';
   const localTargets =
     branches?.local.filter((b) => b.name !== effectiveBaseName) ?? [];
   const remoteTargets =
-    branches?.remote.filter((b) => b.name !== effectiveBaseName) ?? [];
-  const hasAnyTargetBranch = localTargets.length > 0 || remoteTargets.length > 0;
+    remoteBranchView.shown.filter((b) => b.name !== effectiveBaseName);
+  const hasAnyTargetBranch =
+    localTargets.length > 0 || remoteTargets.length > 0 || remoteBranchView.hiddenCount > 0;
   const branchCompareReady = Boolean(
     selectedRepo && targetBranch && targetBranch !== effectiveBaseName
   );
@@ -211,15 +227,13 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
           ))}
         </optgroup>
       )}
-      {branches && branches.remote.length > 0 && (
-        <optgroup label="Remote Branches (recent first)">
-          {branches.remote.map((b) => (
-            <option key={`r:${b.name}`} value={`ref:${b.name}`}>
-              remote: {b.name}
-              {b.relativeDate ? ` (${b.relativeDate})` : ''}
-            </option>
-          ))}
-        </optgroup>
+      {branches && (
+        <RemoteBranchOptions
+          view={remoteBranchView}
+          keyPrefix="r"
+          valuePrefix="ref:"
+          labelPrefix="remote: "
+        />
       )}
     </>
   );
@@ -307,7 +321,7 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                     style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
                     value={baseBranch}
                     disabled={loadingBranches}
-                    onChange={(e) => setBaseBranch(e.target.value)}
+                    onChange={pickBranchOr(setBaseBranch)}
                   >
                     <option value="">
                       Current: {selectedRepo.branch} (HEAD)
@@ -322,16 +336,7 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                         ))}
                       </optgroup>
                     )}
-                    {branches && branches.remote.length > 0 && (
-                      <optgroup label="Remote Branches (recent first)">
-                        {branches.remote.map((b) => (
-                          <option key={`br:${b.name}`} value={b.name}>
-                            {b.name}
-                            {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
+                    {branches && <RemoteBranchOptions view={remoteBranchView} keyPrefix="br" />}
                   </select>
                 </label>
 
@@ -342,7 +347,7 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                     style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
                     value={targetBranch}
                     disabled={loadingBranches}
-                    onChange={(e) => setTargetBranch(e.target.value)}
+                    onChange={pickBranchOr(setTargetBranch)}
                   >
                     {!branches && <option value="">Loading branches...</option>}
                     {branches && !hasAnyTargetBranch && (
@@ -358,15 +363,12 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                         ))}
                       </optgroup>
                     )}
-                    {branches && remoteTargets.length > 0 && (
-                      <optgroup label="Remote Branches (recent first)">
-                        {remoteTargets.map((b) => (
-                          <option key={`tr:${b.name}`} value={b.name}>
-                            {b.name}
-                            {b.relativeDate ? ` (${b.relativeDate})` : ''}
-                          </option>
-                        ))}
-                      </optgroup>
+                    {branches && (
+                      <RemoteBranchOptions
+                        view={remoteBranchView}
+                        keyPrefix="tr"
+                        exclude={effectiveBaseName}
+                      />
                     )}
                   </select>
                 </label>
@@ -428,7 +430,7 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                     className="compare-select"
                     style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
                     value={leftRefValue}
-                    onChange={(e) => setLeftRefValue(e.target.value)}
+                    onChange={pickBranchOr(setLeftRefValue)}
                   >
                     {renderRefOptions(selectedRepo)}
                   </select>
@@ -440,7 +442,7 @@ export const CompareSetupModal: React.FC<CompareSetupModalProps> = ({
                     className="compare-select"
                     style={{ width: '100%', maxWidth: '100%', padding: '6px 8px' }}
                     value={rightRefValue}
-                    onChange={(e) => setRightRefValue(e.target.value)}
+                    onChange={pickBranchOr(setRightRefValue)}
                   >
                     {renderRefOptions(selectedRepo)}
                   </select>

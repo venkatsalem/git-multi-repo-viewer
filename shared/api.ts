@@ -61,7 +61,8 @@ export interface GitViewerApi {
   getRepoCommits: (
     repo: Pick<RepoSummary, "id" | "name" | "path"> & { ahead?: number },
     limit?: number,
-    branchRef?: string
+    branchRef?: string,
+    skip?: number
   ) => Promise<CommitInfo[]>;
   getCommitFiles: (repoPath: string, sha: string) => Promise<CommitFileChange[]>;
   listRepoFiles: (repoPath: string) => Promise<FileEntry[]>;
